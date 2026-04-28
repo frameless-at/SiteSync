@@ -47,9 +47,14 @@ class SiteSyncConfig extends ModuleConfig {
         // is empty; the field hides while the checkbox is on. Server-side gates
         // ensure the correct state on initial render (showIf is JS-only and
         // doesn't always evaluate against password inputs at first paint).
-        $gitSyncInstalled = $this->wire('modules')->isInstalled('GitSync');
-        $useFallback = $gitSyncInstalled && $this->get('use_gitsync_token');
-        $hasOwnToken = (string)$this->get('github_token') !== '';
+        $modules = $this->wire('modules');
+        $gitSyncInstalled = $modules->isInstalled('GitSync');
+        // Read persisted config directly: in ModuleConfig::getInputfields() the
+        // saved values are applied to the inputfields by PW after this method
+        // returns, so $this->get(...) here would only see defaults.
+        $saved = $modules->getConfig('SiteSync');
+        $hasOwnToken = !empty($saved['github_token']);
+        $useFallback = $gitSyncInstalled && !empty($saved['use_gitsync_token']);
 
         if (!$useFallback || $hasOwnToken) {
             /** @var InputfieldText $f */
