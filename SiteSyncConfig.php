@@ -10,6 +10,7 @@ class SiteSyncConfig extends ModuleConfig {
     public function getDefaults(): array {
         return [
             'github_token' => '',
+            'use_gitsync_token' => 0,
             'repo_url' => '',
             'active_branch' => '',
             'last_commit_sha' => '',
@@ -50,6 +51,19 @@ class SiteSyncConfig extends ModuleConfig {
         $f->attr('autocomplete', 'off');
         $f->columnWidth = 100;
         $fs->add($f);
+
+        // Optional fallback: reuse GitSync's token if that sister module is installed.
+        $gitSyncInstalled = $this->wire('modules')->isInstalled('GitSync');
+        if ($gitSyncInstalled) {
+            /** @var InputfieldCheckbox $f */
+            $f = $this->wire('modules')->get('InputfieldCheckbox');
+            $f->attr('name', 'use_gitsync_token');
+            $f->label = $this->_('Use GitSync token as fallback');
+            $f->label2 = $this->_('When the field above is empty, use the GitHub token configured in the GitSync module.');
+            $f->description = $this->_('GitSync is installed on this site. Enable this to avoid maintaining the same token in two modules. Your own token (if set) always takes precedence.');
+            $f->columnWidth = 100;
+            $fs->add($f);
+        }
 
         /** @var InputfieldURL $f */
         $f = $this->wire('modules')->get('InputfieldURL');
