@@ -105,6 +105,19 @@ class SiteSyncDeploy extends Wire {
                 $remoteTree = $this->github->getTree($owner, $repo, $branch, $branchData);
             }
 
+            // ── 2b. Detect repository layout ──────────────────────────────
+            // GitHub returns tree paths relative to the repository root. Two
+            // common layouts exist: (a) repo root is the PW /site/ contents
+            // (paths look like "templates/foo.php"), (b) repo root is the PW
+            // installation root with a top-level site/ folder (paths look
+            // like "site/templates/foo.php"). The local file map is always
+            // built relative to /site/, so we strip a "site/" prefix when
+            // the tree clearly follows layout (b).
+            $subpath = $this->detectRepoSubpath($remoteTree);
+            if ($subpath !== '') {
+                $log->save('sitesync', "[{$source}] Detected repo subpath: \"{$subpath}\" – stripping from remote tree");
+            }
+
             // ── 3. Build filtered remote map ──────────────────────────────
             $remoteFiles = [];
             foreach ($remoteTree as $entry) {
@@ -114,6 +127,15 @@ class SiteSyncDeploy extends Wire {
                 if (strpos($path, '..') !== false || $path[0] === '/') {
                     throw new SiteSyncException("Suspicious path in remote tree: {$path}");
                 }
+
+                // Strip the detected subpath. Drop files that live outside
+                // it (e.g. "/README.md" when /site/ is the deploy source).
+                if ($subpath !== '') {
+                    if (strpos($path, $subpath) !== 0) continue;
+                    $path = substr($path, strlen($subpath));
+                    if ($path === '') continue;
+                }
+
                 if (!$this->isPathAllowed($path)) continue;
 
                 $remoteFiles[$path] = $entry['sha'];
@@ -403,6 +425,26 @@ class SiteSyncDeploy extends Wire {
     /**
      * Returns true if a path is in the allowlist AND not in the denylist.
      */
+    /**
+     * Detect which repository sub-directory contains the PW /site/ payload.
+     *
+     * Two repository layouts are common:
+     *   (a) Repo root *is* the /site/ content (paths: templates/foo.php).
+     *   (b) Repo root is the PW install root with /site/ as a sub-directory
+     *       (paths: site/templates/foo.php).
+     *
+     * Returns "site/" when the tree carries one of the canonical PW sub-
+     * directories under that prefix, otherwise "" (layout a).
+     */
+    protected function detectRepoSubpath(array $remoteTree): string {
+        $markers = ['site/templates', 'site/modules', 'site/classes'];
+        foreach ($remoteTree as $entry) {
+            if ($entry['type'] !== 'tree') continue;
+            if (in_array($entry['path'], $markers, true)) return 'site/';
+        }
+        return '';
+    }
+
     /**
      * Refuse a deploy whose effect on /site/ is overwhelmingly destructive.
      * Two heuristics:
