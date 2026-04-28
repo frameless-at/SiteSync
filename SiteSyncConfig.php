@@ -41,27 +41,37 @@ class SiteSyncConfig extends ModuleConfig {
         $fs->icon = 'github';
         $fs->collapsed = Inputfield::collapsedNo;
 
-        /** @var InputfieldText $f */
-        $f = $this->wire('modules')->get('InputfieldText');
-        $f->attr('name', 'github_token');
-        $f->label = $this->_('GitHub Personal Access Token');
-        $f->description = $this->_('Required for private repositories and higher API rate limits (5000/hour vs 60/hour).');
-        $f->notes = $this->_('Create a fine-grained token at GitHub > Settings > Developer settings > Personal access tokens. Grant read-only access to "Contents" for the configured repository.');
-        $f->attr('type', 'password');
-        $f->attr('autocomplete', 'off');
-        $f->columnWidth = 100;
-        $fs->add($f);
-
-        // Optional fallback: reuse GitSync's token if that sister module is installed.
+        // The GitSync sister module – when installed – can provide a token that
+        // SiteSync reuses, so the user does not have to maintain the same value
+        // in two places. The checkbox is offered only while the own token field
+        // is empty; the field hides while the checkbox is on. Server-side gates
+        // ensure the correct state on initial render (showIf is JS-only and
+        // doesn't always evaluate against password inputs at first paint).
         $gitSyncInstalled = $this->wire('modules')->isInstalled('GitSync');
-        if ($gitSyncInstalled) {
+        $useFallback = $gitSyncInstalled && $this->get('use_gitsync_token');
+        $hasOwnToken = (string)$this->get('github_token') !== '';
+
+        if (!$useFallback || $hasOwnToken) {
+            /** @var InputfieldText $f */
+            $f = $this->wire('modules')->get('InputfieldText');
+            $f->attr('name', 'github_token');
+            $f->label = $this->_('GitHub Personal Access Token');
+            $f->description = $this->_('Required for private repositories and higher API rate limits (5000/hour vs 60/hour).');
+            $f->notes = $this->_('Create a fine-grained token at GitHub > Settings > Developer settings > Personal access tokens. Grant read-only access to "Contents" for the configured repository.');
+            $f->attr('type', 'password');
+            $f->attr('autocomplete', 'off');
+            $f->columnWidth = 100;
+            if ($gitSyncInstalled) $f->showIf = 'use_gitsync_token=0';
+            $fs->add($f);
+        }
+
+        if ($gitSyncInstalled && !$hasOwnToken) {
             /** @var InputfieldCheckbox $f */
             $f = $this->wire('modules')->get('InputfieldCheckbox');
             $f->attr('name', 'use_gitsync_token');
-            $f->label = $this->_('Use GitSync token as fallback');
-            $f->label2 = $this->_('Use the GitHub token configured in the GitSync module.');
+            $f->label = $this->_('Use GitSync token');
+            $f->label2 = $this->_('Reuse the GitHub token configured in the GitSync module.');
             $f->description = $this->_('GitSync is installed on this site. Enable this to avoid maintaining the same token in two modules.');
-            $f->showIf = 'github_token=';
             $f->columnWidth = 100;
             $fs->add($f);
         }
