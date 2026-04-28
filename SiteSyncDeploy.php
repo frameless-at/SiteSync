@@ -43,6 +43,17 @@ class SiteSyncDeploy extends Wire {
         'install.php',
     ];
 
+    /**
+     * Path prefixes that are NEVER touched. Used for the self-preservation
+     * rule: SiteSync must not delete or overwrite its own module directory,
+     * otherwise a deploy whose target branch lacks /site/modules/SiteSync/
+     * removes SiteSync mid-flight and PW responds with "Process does not
+     * exist" on the next request.
+     */
+    const HARDCODED_PROTECTED_PREFIXES = [
+        'modules/SiteSync/',
+    ];
+
     /** @var resource|null File handle for the active lock */
     protected $lockHandle = null;
 
@@ -130,6 +141,13 @@ class SiteSyncDeploy extends Wire {
                 count($remoteFiles), count($localFiles),
                 count($toUpdate), count($toDelete)
             ));
+
+            // ── 5b. Sanity check: refuse a deploy that only destroys ──────
+            // A target branch that has no overlap with /site/ at all almost
+            // always means the path filter or repository content is wrong.
+            // Refusing here protects against the "0 updated, N deleted" mode
+            // that wipes templates/, modules/ and classes/ in one go.
+            $this->guardDestructiveDeploy($branch, $localFiles, $toUpdate, $toDelete);
 
             // ── 6. Up-to-date short-circuit (still records state) ─────────
             if (empty($toUpdate) && empty($toDelete)) {
@@ -385,8 +403,45 @@ class SiteSyncDeploy extends Wire {
     /**
      * Returns true if a path is in the allowlist AND not in the denylist.
      */
+    /**
+     * Refuse a deploy whose effect on /site/ is overwhelmingly destructive.
+     * Two heuristics:
+     *  1. No updates at all but a non-trivial number of deletions — the
+     *     branch shares no files with the local tree, so the user almost
+     *     certainly pointed SiteSync at the wrong repository or has an
+     *     allowlist that matches files the branch never had.
+     *  2. The proportion of files scheduled for deletion exceeds half of
+     *     the current /site/ — even with some updates this signals a
+     *     misconfiguration far more often than an intended large rewrite.
+     */
+    protected function guardDestructiveDeploy(string $branch, array $localFiles, array $toUpdate, array $toDelete): void {
+        $deleteCount = count($toDelete);
+        $updateCount = count($toUpdate);
+        $localCount  = count($localFiles);
+
+        if ($updateCount === 0 && $deleteCount >= 5) {
+            throw new SiteSyncException(sprintf(
+                'Refusing to deploy branch "%s": 0 files would be updated and %d would be deleted. '
+                . 'The branch has no files in common with /site/. Verify the repository URL and the path_allowlist '
+                . '(currently the deploy would match files the target branch does not contain).',
+                $branch, $deleteCount
+            ));
+        }
+
+        if ($localCount > 0 && $deleteCount / $localCount > 0.5) {
+            throw new SiteSyncException(sprintf(
+                'Refusing to deploy branch "%s": %d of %d local files (%.0f%%) would be deleted. '
+                . 'This is almost always a misconfigured path_allowlist. Aborting before destructive changes.',
+                $branch, $deleteCount, $localCount, ($deleteCount / $localCount) * 100
+            ));
+        }
+    }
+
     public function isPathAllowed(string $path): bool {
         if (in_array($path, self::HARDCODED_PROTECTED, true)) return false;
+        foreach (self::HARDCODED_PROTECTED_PREFIXES as $prefix) {
+            if (strpos($path, $prefix) === 0) return false;
+        }
         if ($this->matchesAny($path, $this->denylist)) return false;
         if (empty($this->allowlist)) return true; // empty allowlist = allow everything (besides denylist)
         return $this->matchesAny($path, $this->allowlist);
