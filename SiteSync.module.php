@@ -521,8 +521,8 @@ class SiteSync extends Process {
             } else {
                 $isProtected = in_array($branch['name'], $protectedBranches, true);
                 $confirmMsg = $isProtected
-                    ? sprintf($this->_('Switch to PROTECTED branch "%s"?'), $branch['name'])
-                    : sprintf($this->_('Switch /site/ to branch "%s"?'), $branch['name']);
+                    ? sprintf($this->_('Switch to PROTECTED branch %s?'), $branch['name'])
+                    : sprintf($this->_('Switch /site/ to branch %s?'), $branch['name']);
 
                 $formId = 'sitesync-switch-' . $sanitizer->pageName($branch['name']);
                 $actionBtn = sprintf(
@@ -613,7 +613,7 @@ class SiteSync extends Process {
 
             if (!empty($entry['from_branch']) && $isCurrent) {
                 $confirmMsg = sprintf(
-                    $this->_('Rollback /site/ to "%s" (commit %s)?'),
+                    $this->_('Rollback /site/ to %s (commit %s)?'),
                     $entry['from_branch'],
                     substr($entry['from_sha'] ?? '', 0, 7)
                 );
