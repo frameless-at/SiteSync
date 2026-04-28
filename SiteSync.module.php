@@ -347,7 +347,7 @@ class SiteSync extends Process {
                 ),
                 Notice::allowMarkup
             );
-            return $this->renderHeaderActions(false);
+            return $this->renderHeaderActions();
         }
 
         // Site dir writable?
@@ -362,7 +362,6 @@ class SiteSync extends Process {
         }
 
         $out = $this->renderRepoStatus($parsed);
-        $out .= $this->renderHeaderActions(true);
         $out .= $this->renderBranchesTable($parsed);
         $out .= $this->renderSwitchHistory($parsed);
         $out .= $this->renderRateLimit();
@@ -371,7 +370,10 @@ class SiteSync extends Process {
     }
 
     /**
-     * Render the connected-repository summary block at the top of the page.
+     * Top of the main page: a definition-list summary of the connected
+     * repository, plus a single right-aligned action bar (Settings + Webhook
+     * Credentials). Replaces the previous one-row table that wasted space
+     * with sortable headers on a single record.
      */
     protected function renderRepoStatus(array $parsed): string {
         $sanitizer = $this->wire('sanitizer');
@@ -379,51 +381,61 @@ class SiteSync extends Process {
         $repo  = $sanitizer->entities($parsed['repo']);
         $repoUrl = "https://github.com/{$owner}/{$repo}";
 
-        $activeBranch = $this->active_branch ?: '<em>' . $this->_('not deployed yet') . '</em>';
-        $lastSha = $this->last_commit_sha ? '<code>' . substr($this->last_commit_sha, 0, 7) . '</code>' : '–';
-        $lastSynced = $this->last_synced ? wireRelativeTimeStr($this->last_synced) : $this->_('never');
+        $activeBranch = $this->active_branch
+            ? $sanitizer->entities($this->active_branch)
+            : '<em class="uk-text-muted">' . $this->_('not deployed yet') . '</em>';
+        $lastSha = $this->last_commit_sha
+            ? sprintf('<a href="https://github.com/%s/%s/commit/%s" target="_blank"><code>%s</code></a>',
+                $owner, $repo,
+                $sanitizer->entities($this->last_commit_sha),
+                substr($this->last_commit_sha, 0, 7))
+            : '<span class="uk-text-muted">–</span>';
+        // last_synced is persisted as an ISO-8601 string (date('c')). Pass it
+        // through unchanged for the <time datetime> attribute and let
+        // wireRelativeTimeStr() parse it for the visible label.
+        $lastSynced = $this->last_synced
+            ? sprintf('<time datetime="%s">%s</time>',
+                $sanitizer->entities((string)$this->last_synced),
+                wireRelativeTimeStr($this->last_synced))
+            : '<span class="uk-text-muted">' . $this->_('never') . '</span>';
 
-        $webhookBadge = '';
-        if (!empty($this->webhook_active)) {
-            $webhookBadge = ' <span style="background:#1565C0;color:#fff;padding:2px 6px;border-radius:3px;font-size:11px"><i class="fa fa-bolt"></i> webhook</span>';
+        $webhookBadge = !empty($this->webhook_active)
+            ? ' <span style="background:#1565C0;color:#fff;padding:2px 6px;border-radius:3px;font-size:11px"><i class="fa fa-bolt"></i> webhook</span>'
+            : '';
+
+        $rows = [
+            $this->_('Repository')      => "<a href='{$repoUrl}' target='_blank'><i class='fa fa-github'></i> {$owner}/{$repo}</a>",
+            $this->_('Active branch')   => $activeBranch . $webhookBadge,
+            $this->_('Commit')          => $lastSha,
+            $this->_('Last deploy')     => $lastSynced,
+        ];
+
+        $out = '<dl class="sitesync-summary" style="display:grid;grid-template-columns:max-content 1fr;column-gap:2em;row-gap:.4em;margin:1em 0;padding:1em 1.25em;background:#f5f5f5;border-radius:3px">';
+        foreach ($rows as $label => $value) {
+            $out .= '<dt style="font-weight:600;color:#555">' . $label . '</dt>';
+            $out .= '<dd style="margin:0">' . $value . '</dd>';
         }
+        $out .= '</dl>';
 
-        $modules = $this->wire('modules');
+        $out .= $this->renderHeaderActions();
 
-        /** @var MarkupAdminDataTable $table */
-        $table = $modules->get('MarkupAdminDataTable');
-        $table->setEncodeEntities(false);
-        $table->headerRow([
-            $this->_('Repository'),
-            $this->_('Active Branch'),
-            $this->_('Commit'),
-            $this->_('Last Deploy'),
-        ]);
-        $table->row([
-            "<a href='{$repoUrl}' target='_blank'><i class='fa fa-github'></i> {$owner}/{$repo}</a>",
-            $sanitizer->entities($this->active_branch ?: '') . $webhookBadge,
-            $lastSha,
-            $sanitizer->entities($lastSynced),
-        ]);
-
-        return $table->render();
+        return $out;
     }
 
     /**
-     * Top action row: webhook credentials modal (the only contextual action on the main page).
+     * Right-aligned action bar above the branches table: Settings link to
+     * jump to the module configuration, plus the Webhook Credentials modal
+     * trigger. Both grouped so they read as a coherent header.
      */
-    protected function renderHeaderActions(bool $repoConfigured): string {
-        $modules = $this->wire('modules');
+    protected function renderHeaderActions(): string {
+        $modules   = $this->wire('modules');
         $sanitizer = $this->wire('sanitizer');
+        $configUrl = $modules->getModuleEditUrl($this);
 
-        $out = '<div style="display:flex;align-items:center;justify-content:flex-end;margin:1em 0">';
-
-        // Webhook Credentials modal (1:1 GitSync pattern)
         $webhookUrl = rtrim($this->wire('config')->urls->httpRoot, '/') . '/sitesync-webhook/';
 
         $modalContent = '';
         if (empty($this->webhook_secret)) {
-            $configUrl = $modules->getModuleEditUrl($this);
             $modalContent .= '<div class="uk-alert uk-alert-warning">'
                 . '<i class="fa fa-exclamation-triangle"></i> '
                 . sprintf(
@@ -450,6 +462,8 @@ class SiteSync extends Process {
         $modalContent .= $this->_('Content type: application/json — Events: Just the push event');
         $modalContent .= '</div>';
 
+        $out  = '<div style="display:flex;align-items:center;justify-content:flex-end;gap:1.5em;margin:1em 0">';
+        $out .= sprintf('<a href="%s"><i class="fa fa-cog"></i> %s</a>', $configUrl, $this->_('Settings'));
         $out .= '<a href="#sitesync-webhook-modal" uk-toggle><i class="fa fa-bolt"></i> ' . $this->_('Webhook Credentials') . '</a>';
         $out .= '</div>';
 
@@ -496,62 +510,49 @@ class SiteSync extends Process {
             $isCurrent = ($branch['name'] === $this->active_branch);
             $shortSha = substr($branch['sha'], 0, 7);
 
-            // Status badge
             if ($isCurrent) {
-                if ($branch['sha'] === $this->last_commit_sha) {
-                    $status = '<span class="pw-badge" style="background:#4CAF50;color:#fff;padding:2px 8px">' . $this->_('up to date') . '</span>';
-                } else {
-                    $status = '<span class="pw-badge" style="background:#FF9800;color:#fff;padding:2px 8px">' . $this->_('updates available') . '</span>';
-                }
+                $status = ($branch['sha'] === $this->last_commit_sha)
+                    ? '<span class="pw-badge" style="background:#4CAF50;color:#fff;padding:2px 8px">' . $this->_('active') . '</span>'
+                    : '<span class="pw-badge" style="background:#FF9800;color:#fff;padding:2px 8px">' . $this->_('updates available') . '</span>';
             } else {
                 $status = '<span class="pw-badge" style="background:#FF9800;color:#fff;padding:2px 8px">' . $this->_('not deployed') . '</span>';
             }
 
-            // Date
-            $dateStr = '';
-            if (!empty($branch['date'])) {
-                $dateStr = wireDate('Y.m.d H:i', strtotime($branch['date']));
-            }
+            $dateStr = !empty($branch['date'])
+                ? wireDate('Y-m-d H:i', strtotime($branch['date']))
+                : '';
 
-            // Action button: webhook badge for active branch, otherwise "Switch"
             if ($isCurrent && !empty($this->webhook_active)) {
                 $actionBtn = '<span class="pw-badge" style="background:#1565C0;color:#fff;padding:2px 8px"><i class="fa fa-bolt"></i> webhook</span>';
             } elseif ($isCurrent) {
                 $actionBtn = '<span class="uk-text-muted">' . $this->_('(current)') . '</span>';
             } else {
-                $isProtected = in_array($branch['name'], $protectedBranches, true);
-                $confirmMsg = $isProtected
-                    ? sprintf($this->_('Switch to PROTECTED branch %s?'), $branch['name'])
-                    : sprintf($this->_('Switch /site/ to branch %s?'), $branch['name']);
-
-                $formId = 'sitesync-switch-' . $sanitizer->pageName($branch['name']);
-                $actionBtn = sprintf(
-                    '<form method="post" action="./switch/" style="display:none" id="%s">' .
-                    '<input type="hidden" name="%s" value="%s">' .
-                    '<input type="hidden" name="branch" value="%s">' .
-                    '</form>' .
-                    '<a href="#" onclick="if(confirm(\'%s\')){document.getElementById(\'%s\').submit()};return false">' .
-                    '<i class="fa fa-download"></i> %s</a>',
-                    $formId,
-                    $sanitizer->entities($csrfName),
-                    $sanitizer->entities($csrfValue),
-                    $sanitizer->entities($branch['name']),
-                    $sanitizer->entities($confirmMsg),
-                    $formId,
+                $previewUrl = './switch/?branch=' . urlencode($branch['name']);
+                $actionBtn  = sprintf(
+                    '<a href="%s"><i class="fa fa-download"></i> %s</a>',
+                    $sanitizer->entities($previewUrl),
                     $this->_('Switch')
                 );
             }
 
+            // Branch label – include the commit subject below the SHA so the
+            // "what is this branch about" question can be answered without a
+            // round-trip to GitHub.
             $branchLabel = $sanitizer->entities($branch['name']);
             if ($isCurrent) {
                 $branchLabel = "<strong>{$branchLabel}</strong> <i class='fa fa-check'></i>";
             }
 
             $commitUrl = "https://github.com/{$parsed['owner']}/{$parsed['repo']}/commit/{$branch['sha']}";
+            $shaCell   = "<a href='{$commitUrl}' target='_blank' title='{$branch['sha']}'><code>{$shortSha}</code></a>";
+            if (!empty($branch['message'])) {
+                $subject = strtok($branch['message'], "\n"); // first line only
+                $shaCell .= '<br><span class="uk-text-small uk-text-muted">' . $sanitizer->entities($subject) . '</span>';
+            }
 
             $table->row([
                 $branchLabel,
-                "<a href='{$commitUrl}' target='_blank' title='{$branch['sha']}'><code>{$shortSha}</code></a>",
+                $shaCell,
                 $dateStr,
                 $status,
                 $actionBtn,
@@ -592,25 +593,42 @@ class SiteSync extends Process {
             $this->_('Action'),
         ]);
 
+        $emptyMuted = '<span class="uk-text-muted">–</span>';
+        $snapDir    = $this->wire('config')->paths->assets . 'cache/SiteSync/snapshots/';
+
         foreach ($recent as $i => $entry) {
             // Absolute index in the persisted history (rollback handler uses it)
             $absIdx = $total - 1 - $i;
 
-            $when = !empty($entry['timestamp']) ? wireRelativeTimeStr($entry['timestamp']) : '–';
-            $from = !empty($entry['from_branch']) ? $sanitizer->entities($entry['from_branch']) : '–';
-            $to   = !empty($entry['to_branch'])   ? $sanitizer->entities($entry['to_branch'])   : '–';
-            $sha  = !empty($entry['to_sha'])      ? '<code>' . substr($entry['to_sha'], 0, 7) . '</code>' : '–';
+            // timestamp is stored as ISO-8601 (date('c')); convert once here
+            // for the human-readable hover title.
+            $tsUnix = !empty($entry['timestamp']) ? strtotime($entry['timestamp']) : 0;
+            $when = $tsUnix
+                ? sprintf('<time datetime="%s" title="%s">%s</time>',
+                    $sanitizer->entities((string)$entry['timestamp']),
+                    wireDate('Y-m-d H:i', $tsUnix),
+                    wireRelativeTimeStr($entry['timestamp']))
+                : $emptyMuted;
+            $from = !empty($entry['from_branch'])
+                ? $sanitizer->entities($entry['from_branch'])
+                : '<span class="uk-text-muted">' . $this->_('(initial)') . '</span>';
+            $to   = !empty($entry['to_branch']) ? $sanitizer->entities($entry['to_branch']) : $emptyMuted;
+            $sha  = !empty($entry['to_sha'])    ? '<code>' . substr($entry['to_sha'], 0, 7) . '</code>' : $emptyMuted;
             $src  = $sanitizer->entities($entry['source'] ?? '');
             $snap = !empty($entry['snapshot'])
-                ? '<code style="font-size:11px">' . $sanitizer->entities($entry['snapshot']) . '</code>'
-                : '–';
+                ? '<code style="font-size:11px">' . $sanitizer->entities(basename($entry['snapshot'])) . '</code>'
+                : $emptyMuted;
 
-            // Rollback only available when there's a previous branch to go back to,
-            // and we're not currently on it (avoids redeploying the live state).
-            $rollback = '–';
             $isCurrent = ($entry['to_branch'] === $this->active_branch
                 && $entry['to_sha']    === $this->last_commit_sha);
 
+            // Action precedence:
+            //   1. Rollback to a previous deploy (when this row is the live one
+            //      and a from_branch exists to roll back to).
+            //   2. Restore from the pre-deploy snapshot (only available on the
+            //      initial deploy, where there is no prior deploy state but
+            //      the snapshot still captures what /site/ looked like before).
+            $action = $emptyMuted;
             if (!empty($entry['from_branch']) && $isCurrent) {
                 $confirmMsg = sprintf(
                     $this->_('Rollback /site/ to %s (commit %s)?'),
@@ -618,7 +636,7 @@ class SiteSync extends Process {
                     substr($entry['from_sha'] ?? '', 0, 7)
                 );
                 $formId = 'sitesync-rollback-' . $absIdx;
-                $rollback = sprintf(
+                $action = sprintf(
                     '<form method="post" action="./rollback/" style="display:none" id="%s">' .
                     '<input type="hidden" name="%s" value="%s">' .
                     '<input type="hidden" name="entry" value="%d">' .
@@ -633,9 +651,27 @@ class SiteSync extends Process {
                     $formId,
                     $this->_('Rollback')
                 );
+            } elseif (empty($entry['from_branch']) && $isCurrent && !empty($entry['snapshot']) && is_file($snapDir . $entry['snapshot'])) {
+                $confirmMsg = $this->_('Extract pre-deploy snapshot back into /site/? Existing files will be overwritten.');
+                $formId = 'sitesync-restore-' . $absIdx;
+                $action = sprintf(
+                    '<form method="post" action="./restore/" style="display:none" id="%s">' .
+                    '<input type="hidden" name="%s" value="%s">' .
+                    '<input type="hidden" name="entry" value="%d">' .
+                    '</form>' .
+                    '<a href="#" onclick="if(confirm(\'%s\')){document.getElementById(\'%s\').submit()};return false">' .
+                    '<i class="fa fa-history"></i> %s</a>',
+                    $formId,
+                    $sanitizer->entities($csrfName),
+                    $sanitizer->entities($csrfValue),
+                    $absIdx,
+                    $sanitizer->entities($confirmMsg),
+                    $formId,
+                    $this->_('Restore snapshot')
+                );
             }
 
-            $table->row([$when, $from, $to, $sha, $src, $snap, $rollback]);
+            $table->row([$when, $from, $to, $sha, $src, $snap, $action]);
         }
 
         return '<h3 style="margin-top:2em">' . $this->_('Recent deploys') . '</h3>' . $table->render();
@@ -657,15 +693,14 @@ class SiteSync extends Process {
 
     public function ___executeSwitch(): string {
         $session = $this->wire('session');
+        $input   = $this->wire('input');
 
-        if ($this->wire('input')->requestMethod() !== 'POST') {
-            $session->redirect('../');
-            return '';
-        }
+        $branch = $this->sanitizeBranchName(
+            $input->requestMethod() === 'POST'
+                ? ($input->post('branch') ?? '')
+                : ($input->get('branch') ?? '')
+        );
 
-        $session->CSRF->validate();
-
-        $branch = $this->sanitizeBranchName($this->wire('input')->post('branch') ?? '');
         if (empty($branch)) {
             $this->error($this->_('No branch specified.'));
             $session->redirect('../');
@@ -679,28 +714,118 @@ class SiteSync extends Process {
             return '';
         }
 
-        try {
-            $deployer = new SiteSyncDeploy($this, $this->getGitHub());
-            $result = $deployer->deploy($branch, 'manual');
+        // POST: execute deploy. GET: render preview with diff statistics.
+        if ($input->requestMethod() === 'POST') {
+            $session->CSRF->validate();
+            try {
+                $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+                $result = $deployer->deploy($branch, 'manual');
 
-            if ($result['status'] === 'up_to_date') {
-                $this->message(sprintf(
-                    $this->_('"%s" is already up to date (commit %s).'),
-                    $branch, $result['sha']
-                ));
-            } else {
-                $this->message(sprintf(
-                    $this->_('Switched /site/ to branch "%s" (commit %s) – %d file(s) updated, %d file(s) deleted.'),
-                    $branch, $result['sha'], $result['updated'], $result['deleted']
-                ));
+                if ($result['status'] === 'up_to_date') {
+                    $this->message(sprintf(
+                        $this->_('"%s" is already up to date (commit %s).'),
+                        $branch, $result['sha']
+                    ));
+                } else {
+                    $this->message(sprintf(
+                        $this->_('Switched /site/ to branch "%s" (commit %s) – %d file(s) updated, %d file(s) deleted.'),
+                        $branch, $result['sha'], $result['updated'], $result['deleted']
+                    ));
+                }
+            } catch (\Throwable $e) {
+                $this->error($this->_('Switch failed: ') . $e->getMessage());
+                $this->wire('log')->save('sitesync', "Switch FAILED for branch {$branch}: " . $e->getMessage());
             }
-        } catch (\Throwable $e) {
-            $this->error($this->_('Switch failed: ') . $e->getMessage());
-            $this->wire('log')->save('sitesync', "Switch FAILED for branch {$branch}: " . $e->getMessage());
+            $session->redirect('../');
+            return '';
         }
 
-        $session->redirect('../');
-        return '';
+        return $this->renderSwitchPreview($branch);
+    }
+
+    /**
+     * Render a pre-flight summary for a target branch: change counts, the
+     * detected repository subpath, and either a Confirm form or an inline
+     * blocker if the destructive-deploy guard would refuse the operation.
+     */
+    protected function renderSwitchPreview(string $branch): string {
+        $sanitizer = $this->wire('sanitizer');
+        $session   = $this->wire('session');
+        $isProtected = in_array($branch, $this->getProtectedBranches(), true);
+
+        try {
+            $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+            $preview  = $deployer->previewDeploy($branch);
+        } catch (\Throwable $e) {
+            $this->error(sprintf($this->_('Could not compute preview for "%s": %s'), $branch, $e->getMessage()));
+            $session->redirect('../');
+            return '';
+        }
+
+        $csrfName  = $session->CSRF->getTokenName();
+        $csrfValue = $session->CSRF->getTokenValue();
+
+        $out  = '<h2>' . sprintf($this->_('Switch to branch %s'), '<code>' . $sanitizer->entities($branch) . '</code>') . '</h2>';
+
+        if ($isProtected) {
+            $out .= '<div class="uk-alert uk-alert-warning"><i class="fa fa-shield"></i> '
+                  . $this->_('This is a protected branch. Confirm the switch only after verifying the change list below.')
+                  . '</div>';
+        }
+
+        // Summary block
+        $rows = [
+            $this->_('Target commit')  => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
+            $this->_('Repository subpath') => $preview['subpath'] !== '' ? '<code>' . $sanitizer->entities($preview['subpath']) . '</code>' : '<span class="uk-text-muted">' . $this->_('(repository root)') . '</span>',
+            $this->_('Files to update') => '<strong>' . $preview['update_count'] . '</strong>',
+            $this->_('Files to delete') => '<strong>' . $preview['delete_count'] . '</strong>',
+            $this->_('Snapshot')        => !empty($this->enable_snapshots)
+                ? '<i class="fa fa-archive"></i> ' . $this->_('a tar.gz snapshot will be created before mutation')
+                : '<span class="uk-text-muted">' . $this->_('(disabled in module settings)') . '</span>',
+        ];
+        $out .= '<dl style="display:grid;grid-template-columns:max-content 1fr;column-gap:2em;row-gap:.4em;margin:1em 0;padding:1em 1.25em;background:#f5f5f5;border-radius:3px">';
+        foreach ($rows as $label => $value) {
+            $out .= '<dt style="font-weight:600;color:#555">' . $label . '</dt><dd style="margin:0">' . $value . '</dd>';
+        }
+        $out .= '</dl>';
+
+        // Blocked? Render explanation, no Confirm button.
+        if ($preview['blocked'] !== null) {
+            $out .= '<div class="uk-alert uk-alert-danger"><strong>' . $this->_('Switch refused:') . '</strong> '
+                  . $sanitizer->entities($preview['blocked'])
+                  . '<br>' . $this->_('Adjust path_allowlist / path_denylist or correct the repository URL, then try again.')
+                  . '</div>';
+            $out .= '<p><a class="ui-button" href="../"><i class="fa fa-angle-left"></i> ' . $this->_('Back') . '</a></p>';
+            return $out;
+        }
+
+        // Up-to-date short-circuit
+        if ($preview['up_to_date']) {
+            $out .= '<div class="uk-alert"><i class="fa fa-check"></i> '
+                  . sprintf($this->_('Branch %s is already deployed at the same commit; running the switch will simply re-record the active state.'), '<code>' . $sanitizer->entities($branch) . '</code>')
+                  . '</div>';
+        }
+
+        // Optional change lists (collapsed)
+        if (!empty($preview['updates']) || !empty($preview['deletes'])) {
+            $out .= '<details style="margin:1em 0"><summary>' . $this->_('Show file list') . '</summary>';
+            $out .= '<div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5em;margin-top:1em">';
+            $out .= '<div><strong>' . $this->_('Updated') . ' (' . $preview['update_count'] . ')</strong>';
+            $out .= '<pre style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em">' . ($preview['update_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['updates']))) . '</pre></div>';
+            $out .= '<div><strong>' . $this->_('Deleted') . ' (' . $preview['delete_count'] . ')</strong>';
+            $out .= '<pre style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em">' . ($preview['delete_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['deletes']))) . '</pre></div>';
+            $out .= '</div></details>';
+        }
+
+        // Confirm form
+        $out .= '<form method="post" action="./" style="margin-top:1em">';
+        $out .= sprintf('<input type="hidden" name="%s" value="%s">', $sanitizer->entities($csrfName), $sanitizer->entities($csrfValue));
+        $out .= sprintf('<input type="hidden" name="branch" value="%s">', $sanitizer->entities($branch));
+        $out .= '<button type="submit" class="ui-button ui-priority-primary"><i class="fa fa-download"></i> ' . $this->_('Confirm switch') . '</button> ';
+        $out .= '<a class="ui-button" href="../"><i class="fa fa-times"></i> ' . $this->_('Cancel') . '</a>';
+        $out .= '</form>';
+
+        return $out;
     }
 
     // =========================================================================
@@ -747,6 +872,61 @@ class SiteSync extends Process {
         } catch (\Throwable $e) {
             $this->error($this->_('Rollback failed: ') . $e->getMessage());
             $this->wire('log')->save('sitesync', "Rollback FAILED to {$targetBranch}@{$targetSha}: " . $e->getMessage());
+        }
+
+        $session->redirect('../');
+        return '';
+    }
+
+    // =========================================================================
+    // Admin: Restore from snapshot (POST only)
+    // =========================================================================
+
+    public function ___executeRestore(): string {
+        $session = $this->wire('session');
+
+        if ($this->wire('input')->requestMethod() !== 'POST') {
+            $session->redirect('../');
+            return '';
+        }
+
+        $session->CSRF->validate();
+
+        $entryIdx = (int)$this->wire('input')->post('entry');
+        $history  = json_decode($this->switch_history ?: '[]', true);
+
+        if (!is_array($history) || !isset($history[$entryIdx])) {
+            $this->error($this->_('Snapshot entry not found in history.'));
+            $session->redirect('../');
+            return '';
+        }
+
+        $entry        = $history[$entryIdx];
+        $snapshotName = $entry['snapshot'] ?? '';
+
+        // History stores the basename only; reconstruct the absolute path
+        // against the SiteSync snapshots cache directory before handing it
+        // to the deploy engine.
+        $snapDir      = $this->wire('config')->paths->assets . 'cache/SiteSync/snapshots/';
+        $snapshotPath = $snapshotName !== '' ? $snapDir . basename($snapshotName) : '';
+
+        if ($snapshotPath === '' || !is_file($snapshotPath)) {
+            $this->error($this->_('Snapshot file is no longer available on disk.'));
+            $session->redirect('../');
+            return '';
+        }
+
+        try {
+            $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+            $result   = $deployer->restoreSnapshot($snapshotPath);
+
+            $this->message(sprintf(
+                $this->_('Restored %d file(s) from snapshot %s.'),
+                $result['restored'], $result['snapshot']
+            ));
+        } catch (\Throwable $e) {
+            $this->error($this->_('Snapshot restore failed: ') . $e->getMessage());
+            $this->wire('log')->save('sitesync', 'Snapshot restore FAILED: ' . $e->getMessage());
         }
 
         $session->redirect('../');

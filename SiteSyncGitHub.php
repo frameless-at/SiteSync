@@ -204,15 +204,17 @@ class SiteSyncGitHub {
                     'name' => $branch['name'],
                     'sha' => $branch['commit']['sha'],
                     'date' => '',
+                    'message' => '',
                 ];
 
                 if ($withDates) {
                     $commitUrl = "https://api.github.com/repos/{$owner}/{$repo}/commits/" . $branch['commit']['sha'];
                     try {
                         $commitData = $this->apiRequest($commitUrl);
-                        $entry['date'] = $commitData['commit']['committer']['date'] ?? '';
+                        $entry['date']    = $commitData['commit']['committer']['date'] ?? '';
+                        $entry['message'] = $commitData['commit']['message'] ?? '';
                     } catch (\Exception $e) {
-                        // Ignore – date stays empty
+                        // Ignore – metadata stays empty
                     }
                 }
 

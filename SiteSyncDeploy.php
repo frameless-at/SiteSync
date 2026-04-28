@@ -426,6 +426,181 @@ class SiteSyncDeploy extends Wire {
      * Returns true if a path is in the allowlist AND not in the denylist.
      */
     /**
+     * Extract a snapshot tar.gz back into /site/. Used as a recovery action
+     * for the very first deploy, where there is no prior deploy state to
+     * roll back to but the pre-deploy snapshot still captures what /site/
+     * looked like before the switch. Operates under the same lock as a
+     * regular deploy and preserves the existing-file permissions per entry.
+     */
+    public function restoreSnapshot(string $snapshotPath): array {
+        if (!class_exists('\\PharData')) {
+            throw new SiteSyncException('PharData (phar extension) is not available; cannot restore snapshot.');
+        }
+        if (!is_file($snapshotPath)) {
+            throw new SiteSyncException('Snapshot file not found: ' . basename($snapshotPath));
+        }
+
+        // Path safety: snapshot must live inside our own cache directory.
+        $snapDir   = realpath($this->cacheDir() . 'snapshots/');
+        $realSnap  = realpath($snapshotPath);
+        if ($snapDir === false || $realSnap === false || strpos($realSnap, $snapDir) !== 0) {
+            throw new SiteSyncException('Snapshot path is outside the SiteSync cache directory.');
+        }
+
+        $this->acquireLock();
+        try {
+            $siteDir = $this->wire('config')->paths->site;
+            $log     = $this->wire('log');
+
+            $phar = new \PharData($snapshotPath);
+            $base = 'phar://' . $snapshotPath . '/';
+
+            $restored = 0;
+            $iter = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($base, \RecursiveDirectoryIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::LEAVES_ONLY
+            );
+
+            foreach ($iter as $file) {
+                if (!$file->isFile()) continue;
+
+                $rel = ltrim(substr($file->getPathname(), strlen($base)), '/');
+                $rel = str_replace(DIRECTORY_SEPARATOR, '/', $rel);
+                if ($rel === '' || strpos($rel, '..') !== false) continue;
+
+                $content = file_get_contents($file->getPathname());
+                if ($content === false) {
+                    throw new SiteSyncException("Cannot read snapshot entry: {$rel}");
+                }
+
+                $finalPath = $siteDir . $rel;
+                $fileDir   = dirname($finalPath);
+                if (!is_dir($fileDir)) {
+                    $this->wire('files')->mkdir($fileDir, true);
+                }
+
+                $perms = is_file($finalPath)
+                    ? (fileperms($finalPath) & 0777)
+                    : ($this->wire('config')->chmodFile ? intval($this->wire('config')->chmodFile, 8) : 0644);
+
+                $tmpPath = $finalPath . self::TMP_SUFFIX;
+                if (file_put_contents($tmpPath, $content) === false) {
+                    throw new SiteSyncException("Cannot write tmp file: {$tmpPath}");
+                }
+                @chmod($tmpPath, $perms);
+                if (!@rename($tmpPath, $finalPath)) {
+                    @unlink($tmpPath);
+                    throw new SiteSyncException("Atomic rename failed for {$finalPath}");
+                }
+                $restored++;
+            }
+
+            $this->wire('modules')->refresh();
+            $log->save('sitesync', sprintf('Restored %d files from snapshot %s', $restored, basename($snapshotPath)));
+
+            return ['restored' => $restored, 'snapshot' => basename($snapshotPath)];
+        } finally {
+            $this->releaseLock();
+        }
+    }
+
+    /**
+     * Compute what a deploy of the given branch (or commit) would do, without
+     * mutating /site/. Returns the same shape regardless of whether the
+     * resulting deploy would be a clean update, a no-op, or get blocked by
+     * the destructive-deploy guard. The caller can render those cases
+     * inline – the UI uses this to show a pre-flight summary.
+     *
+     * @return array{
+     *     sha:string, short_sha:string, subpath:string,
+     *     remote_count:int, local_count:int,
+     *     updates:string[], deletes:string[],
+     *     update_count:int, delete_count:int,
+     *     up_to_date:bool, blocked:?string
+     * }
+     */
+    public function previewDeploy(string $branch, string $commitSha = ''): array {
+        $parsed = $this->module->parseRepoUrl((string)$this->module->repo_url);
+        if (!$parsed) {
+            throw new SiteSyncException('Repository URL is not configured or invalid.');
+        }
+        $owner = $parsed['owner'];
+        $repo  = $parsed['repo'];
+        $siteDir = $this->wire('config')->paths->site;
+
+        if ($commitSha !== '') {
+            $remoteTree = $this->github->getTreeByCommit($owner, $repo, $commitSha);
+            $resolvedSha = $commitSha;
+        } else {
+            $branchData  = $this->github->getBranchRaw($owner, $repo, $branch);
+            $resolvedSha = $branchData['commit']['sha'];
+            $remoteTree  = $this->github->getTree($owner, $repo, $branch, $branchData);
+        }
+
+        $subpath = $this->detectRepoSubpath($remoteTree);
+
+        $remoteFiles = [];
+        foreach ($remoteTree as $entry) {
+            if ($entry['type'] !== 'blob') continue;
+            $path = $entry['path'];
+            if (strpos($path, '..') !== false || $path === '' || $path[0] === '/') continue;
+            if ($subpath !== '') {
+                if (strpos($path, $subpath) !== 0) continue;
+                $path = substr($path, strlen($subpath));
+                if ($path === '') continue;
+            }
+            if (!$this->isPathAllowed($path)) continue;
+            $remoteFiles[$path] = $entry['sha'];
+        }
+
+        $localFiles = $this->buildLocalFileMap($siteDir);
+
+        $toUpdate = [];
+        $toDelete = [];
+        foreach ($remoteFiles as $path => $sha) {
+            if (!isset($localFiles[$path]) || $localFiles[$path] !== $sha) {
+                $toUpdate[$path] = $sha;
+            }
+        }
+        foreach ($localFiles as $path => $sha) {
+            if (!isset($remoteFiles[$path])) $toDelete[] = $path;
+        }
+
+        $updateCount = count($toUpdate);
+        $deleteCount = count($toDelete);
+        $localCount  = count($localFiles);
+
+        // Mirror the same predicates the runtime guard enforces, but report
+        // them as a "blocked" reason instead of throwing.
+        $blocked = null;
+        if ($updateCount === 0 && $deleteCount >= 5) {
+            $blocked = sprintf(
+                '0 files would be updated and %d would be deleted. The branch shares no files with /site/.',
+                $deleteCount
+            );
+        } elseif ($localCount > 0 && $deleteCount / $localCount > 0.5) {
+            $blocked = sprintf(
+                '%d of %d local files (%.0f%%) would be deleted – likely a misconfigured path filter.',
+                $deleteCount, $localCount, ($deleteCount / $localCount) * 100
+            );
+        }
+
+        return [
+            'sha'          => $resolvedSha,
+            'short_sha'    => substr($resolvedSha, 0, 7),
+            'subpath'      => $subpath,
+            'remote_count' => count($remoteFiles),
+            'local_count'  => $localCount,
+            'updates'      => array_keys($toUpdate),
+            'deletes'      => $toDelete,
+            'update_count' => $updateCount,
+            'delete_count' => $deleteCount,
+            'up_to_date'   => $updateCount === 0 && $deleteCount === 0,
+            'blocked'      => $blocked,
+        ];
+    }
+
+    /**
      * Detect which repository sub-directory contains the PW /site/ payload.
      *
      * Two repository layouts are common:
