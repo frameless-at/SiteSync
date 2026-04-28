@@ -159,11 +159,22 @@ class SiteSyncDeploy extends Wire {
                         $this->wire('files')->mkdir($fileDir, true);
                     }
 
+                    // Preserve permissions of the file we're about to replace.
+                    // file_put_contents writes with current umask, which on a
+                    // typical PHP-FPM shared-host setup yields 0600 — the web
+                    // server (running as a different user) then can't read the
+                    // renamed file. Fall back to PW's default file mode for
+                    // brand-new files.
+                    $preservePerms = is_file($finalPath)
+                        ? (fileperms($finalPath) & 0777)
+                        : ($this->wire('config')->chmodFile ? intval($this->wire('config')->chmodFile, 8) : 0644);
+
                     $tmpPath = $finalPath . self::TMP_SUFFIX;
                     $content = $this->github->downloadBlob($owner, $repo, $sha);
                     if (file_put_contents($tmpPath, $content) === false) {
                         throw new SiteSyncException("Cannot write tmp file: {$tmpPath} – check directory permissions (need 770)");
                     }
+                    @chmod($tmpPath, $preservePerms);
                     $tmpEntries[] = [
                         'tmp' => $tmpPath,
                         'final' => $finalPath,
