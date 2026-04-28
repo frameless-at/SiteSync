@@ -507,13 +507,20 @@ class SiteSync extends Process {
         ]);
 
         foreach ($branches as $branch) {
-            $isCurrent = ($branch['name'] === $this->active_branch);
-            $shortSha = substr($branch['sha'], 0, 7);
+            $isCurrent  = ($branch['name'] === $this->active_branch);
+            $shortSha   = substr($branch['sha'], 0, 7);
+            $hasUpdates = $isCurrent && $branch['sha'] !== $this->last_commit_sha;
 
-            if ($isCurrent) {
-                $status = ($branch['sha'] === $this->last_commit_sha)
-                    ? '<span class="pw-badge" style="background:#4CAF50;color:#fff;padding:2px 8px">' . $this->_('active') . '</span>'
-                    : '<span class="pw-badge" style="background:#FF9800;color:#fff;padding:2px 8px">' . $this->_('updates available') . '</span>';
+            // Status badge. Webhook indicator is part of the status (the
+            // bolt icon shows the auto-deploy channel is wired up); it is
+            // no longer duplicated in the action column.
+            $bolt = !empty($this->webhook_active) && $isCurrent
+                ? ' <i class="fa fa-bolt" title="' . $this->_('webhook auto-deploy active') . '"></i>'
+                : '';
+            if ($isCurrent && !$hasUpdates) {
+                $status = '<span class="pw-badge" style="background:#4CAF50;color:#fff;padding:2px 8px">' . $this->_('active') . $bolt . '</span>';
+            } elseif ($isCurrent) {
+                $status = '<span class="pw-badge" style="background:#FF9800;color:#fff;padding:2px 8px">' . $this->_('updates available') . $bolt . '</span>';
             } else {
                 $status = '<span class="pw-badge" style="background:#FF9800;color:#fff;padding:2px 8px">' . $this->_('not deployed') . '</span>';
             }
@@ -522,8 +529,19 @@ class SiteSync extends Process {
                 ? wireDate('Y-m-d H:i', strtotime($branch['date']))
                 : '';
 
-            if ($isCurrent && !empty($this->webhook_active)) {
-                $actionBtn = '<span class="pw-badge" style="background:#1565C0;color:#fff;padding:2px 8px"><i class="fa fa-bolt"></i> webhook</span>';
+            // Action precedence:
+            //  1. Pending updates on the active branch -> "Sync now" (works
+            //     with or without webhook, useful if the webhook has been
+            //     missed, throttled by the rate-limit, or never set up).
+            //  2. Active branch already up to date -> "(current)".
+            //  3. Inactive branch -> "Switch".
+            if ($isCurrent && $hasUpdates) {
+                $previewUrl = './switch/?branch=' . urlencode($branch['name']);
+                $actionBtn  = sprintf(
+                    '<a href="%s"><i class="fa fa-refresh"></i> %s</a>',
+                    $sanitizer->entities($previewUrl),
+                    $this->_('Sync now')
+                );
             } elseif ($isCurrent) {
                 $actionBtn = '<span class="uk-text-muted">' . $this->_('(current)') . '</span>';
             } else {
