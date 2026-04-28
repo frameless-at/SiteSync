@@ -295,6 +295,9 @@ Tabelle mit allen Branches, Spalten:
 - [ ] Rate-Limit-Anzeige.
 - [ ] README, Screenshots.
 
+### Phase 5 – Deferred UX
+- [ ] Token-Feld bei aktiver `use_gitsync_token`-Checkbox UND gefülltem `github_token` per zuverlässigem Mechanismus ausblenden (PW-`showIf` wertet Password-Inputs auf Initial-Render nicht zuverlässig aus; Lösung wahrscheinlich ein eigenes JS-Snippet, das auf Input-Events des Passwortfeldes lauscht und die Checkbox-Sichtbarkeit per `pwInit`/`Inputfields.toggleField` direkt steuert).
+
 **Gesamt: ~5–6 Tage MVP.** Engine-Logik und UI-Pattern aus GitSync sparen ~60% der Arbeit.
 
 ---

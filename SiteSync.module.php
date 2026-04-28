@@ -111,12 +111,204 @@ class SiteSync extends Process {
     }
 
     // =========================================================================
-    // Webhook bootstrap (Phase 3 – stub here for completeness)
+    // Webhook
     // =========================================================================
 
+    /**
+     * Hook the webhook URL on every request. The check itself is a single
+     * cheap path comparison – no measurable overhead for non-webhook traffic.
+     */
     public function init() {
         parent::init();
-        // Webhook handling is implemented in Phase 3.
+        if (!empty($this->webhook_secret)) {
+            $this->checkWebhookRequest();
+        }
+    }
+
+    /**
+     * Match the request path against /sitesync-webhook/ and hand off to the
+     * payload handler. Runs before PW page routing so we can reply with raw
+     * JSON and exit cleanly.
+     */
+    protected function checkWebhookRequest(): void {
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+        if ($path === null) return;
+        $path = rtrim($path, '/') . '/';
+        $expected = rtrim($this->wire('config')->urls->root, '/') . '/sitesync-webhook/';
+        if ($path !== $expected) return;
+
+        $this->handleWebhookRequest();
+        exit;
+    }
+
+    /**
+     * Verify the GitHub webhook payload, decide whether it concerns the
+     * configured repo + active branch, and (if so) trigger an auto-deploy.
+     *
+     * Always responds with JSON. Never throws – failures are logged.
+     */
+    protected function handleWebhookRequest(): void {
+        $log = $this->wire('log');
+
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            http_response_code(405);
+            header('Allow: POST');
+            header('Content-Type: application/json');
+            echo json_encode(['error' => 'Method Not Allowed']);
+            return;
+        }
+
+        $signatureHeader = $_SERVER['HTTP_X_HUB_SIGNATURE_256'] ?? '';
+        if (empty($signatureHeader)) {
+            http_response_code(403);
+            header('Content-Type: application/json');
+            $log->save('sitesync', '[webhook] Rejected: missing X-Hub-Signature-256 header');
+            echo json_encode(['error' => 'Missing signature']);
+            return;
+        }
+
+        $payload = file_get_contents('php://input');
+        if (empty($payload)) {
+            http_response_code(400);
+            header('Content-Type: application/json');
+            echo json_encode(['error' => 'Empty payload']);
+            return;
+        }
+
+        $expectedSig = 'sha256=' . hash_hmac('sha256', $payload, $this->webhook_secret);
+        if (!hash_equals($expectedSig, $signatureHeader)) {
+            http_response_code(403);
+            header('Content-Type: application/json');
+            $log->save('sitesync', '[webhook] Rejected: invalid HMAC signature');
+            echo json_encode(['error' => 'Invalid signature']);
+            return;
+        }
+
+        $data = json_decode($payload, true);
+        if (!is_array($data)) {
+            http_response_code(400);
+            header('Content-Type: application/json');
+            echo json_encode(['error' => 'Invalid JSON']);
+            return;
+        }
+
+        header('Content-Type: application/json');
+
+        $event = $_SERVER['HTTP_X_GITHUB_EVENT'] ?? '';
+        if ($event === 'ping') {
+            http_response_code(200);
+            echo json_encode(['ok' => true, 'message' => 'pong']);
+            return;
+        }
+        if ($event !== 'push') {
+            http_response_code(200);
+            echo json_encode(['ok' => true, 'message' => "Ignored event: {$event}"]);
+            return;
+        }
+
+        // Match configured repo (1:1 mapping for SiteSync).
+        $configured = $this->parseRepoUrl((string)$this->repo_url);
+        if (!$configured) {
+            http_response_code(200);
+            $log->save('sitesync', '[webhook] No repository configured – payload ignored');
+            echo json_encode(['ok' => true, 'message' => 'No repository configured']);
+            return;
+        }
+
+        $repoFullName = $data['repository']['full_name'] ?? '';
+        $ref = $data['ref'] ?? '';
+        if (empty($repoFullName) || empty($ref)) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Missing repository or ref']);
+            return;
+        }
+
+        $branch = preg_replace('#^refs/heads/#', '', $ref);
+        if (empty($branch) || $branch === $ref) {
+            http_response_code(200);
+            echo json_encode(['ok' => true, 'message' => 'Not a branch push, ignored']);
+            return;
+        }
+
+        $expectedFullName = $configured['owner'] . '/' . $configured['repo'];
+        if (strcasecmp($repoFullName, $expectedFullName) !== 0) {
+            http_response_code(200);
+            $log->save('sitesync', "[webhook] Push from {$repoFullName} ignored (configured: {$expectedFullName})");
+            echo json_encode(['ok' => true, 'message' => "Repository mismatch: expected {$expectedFullName}, got {$repoFullName}"]);
+            return;
+        }
+
+        $branch = $this->sanitizeBranchName($branch);
+        $activeBranch = (string)$this->active_branch;
+
+        // Push hits a non-active branch: notification only.
+        if ($branch !== $activeBranch) {
+            http_response_code(200);
+            $log->save('sitesync', "[webhook] Push to {$repoFullName}:{$branch} – not the active branch ({$activeBranch})");
+            echo json_encode([
+                'ok' => true,
+                'message' => "Branch {$branch} is not the active branch ({$activeBranch}); no deploy triggered",
+            ]);
+            return;
+        }
+
+        if (empty($this->auto_deploy_on_push)) {
+            http_response_code(200);
+            $log->save('sitesync', "[webhook] Push to active branch {$branch} – auto-deploy disabled");
+            echo json_encode(['ok' => true, 'message' => 'Auto-deploy is disabled; manual switch required']);
+            return;
+        }
+
+        // Rate-limit: max 1 deploy / 30s per branch (push storms).
+        if (!$this->acquireWebhookRateLimit($branch)) {
+            http_response_code(429);
+            $log->save('sitesync', "[webhook] Rate-limited push to {$branch} (within 30s of previous deploy)");
+            echo json_encode(['ok' => true, 'message' => 'Rate-limited (30s window)']);
+            return;
+        }
+
+        try {
+            $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+            $result = $deployer->deploy($branch, 'webhook');
+
+            // First successful webhook delivery flips the bolt badge on.
+            if (empty($this->webhook_active)) {
+                $this->wire('modules')->saveConfig($this, 'webhook_active', 1);
+            }
+
+            http_response_code(200);
+            echo json_encode([
+                'ok' => true,
+                'branch' => $branch,
+                'sha' => $result['sha'] ?? null,
+                'updated' => $result['updated'] ?? 0,
+                'deleted' => $result['deleted'] ?? 0,
+                'status' => $result['status'] ?? 'ok',
+            ]);
+        } catch (\Throwable $e) {
+            http_response_code(500);
+            $log->save('sitesync', "[webhook] Deploy FAILED for {$branch}: " . $e->getMessage());
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Per-branch 30-second rate limit. Touches a marker file in the SiteSync
+     * cache dir; returns false if the previous touch was less than 30s ago.
+     * The lock-file inside SiteSyncDeploy still protects against true
+     * concurrency; this guard only suppresses redundant rapid-fire pushes.
+     */
+    protected function acquireWebhookRateLimit(string $branch): bool {
+        $cacheDir = $this->wire('config')->paths->assets . 'cache/SiteSync/';
+        if (!is_dir($cacheDir)) {
+            $this->wire('files')->mkdir($cacheDir, true);
+        }
+        $marker = $cacheDir . '.webhook-' . md5($branch);
+        if (is_file($marker) && (time() - filemtime($marker)) < 30) {
+            return false;
+        }
+        @touch($marker);
+        return true;
     }
 
     // =========================================================================
