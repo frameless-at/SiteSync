@@ -31,12 +31,6 @@ class SiteSyncConfig extends ModuleConfig {
     public function getInputfields(): InputfieldWrapper {
         $inputfields = parent::getInputfields();
 
-        // Auto-generate webhook secret if missing (run on every config load until set)
-        if (empty($this->webhook_secret)) {
-            $this->webhook_secret = bin2hex(random_bytes(32));
-            $this->wire('modules')->saveConfig($this, 'webhook_secret', $this->webhook_secret);
-        }
-
         // ---------------------------------------------------------------
         // Fieldset: GitHub Connection
         // ---------------------------------------------------------------
