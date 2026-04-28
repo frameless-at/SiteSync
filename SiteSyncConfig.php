@@ -59,8 +59,9 @@ class SiteSyncConfig extends ModuleConfig {
             $f = $this->wire('modules')->get('InputfieldCheckbox');
             $f->attr('name', 'use_gitsync_token');
             $f->label = $this->_('Use GitSync token as fallback');
-            $f->label2 = $this->_('When the field above is empty, use the GitHub token configured in the GitSync module.');
-            $f->description = $this->_('GitSync is installed on this site. Enable this to avoid maintaining the same token in two modules. Your own token (if set) always takes precedence.');
+            $f->label2 = $this->_('Use the GitHub token configured in the GitSync module.');
+            $f->description = $this->_('GitSync is installed on this site. Enable this to avoid maintaining the same token in two modules.');
+            $f->showIf = 'github_token=';
             $f->columnWidth = 100;
             $fs->add($f);
         }
