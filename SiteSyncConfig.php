@@ -20,7 +20,7 @@ class SiteSyncConfig extends ModuleConfig {
             'auto_deploy_on_push' => 1,
             'protected_branches' => "live-stable\nmain\nproduction",
             'path_allowlist' => "templates/**\nmodules/**\nclasses/**\nready.php\ninit.php\nfinished.php\n*.php",
-            'path_denylist' => "assets/**\nconfig.php\nconfig-*.php\ninstall.php\n.htaccess\nsessions/**\nlogs/**\ncache/**\nbackups/**",
+            'path_denylist' => "assets/**\nconfig.php\nconfig-*.php\ninstall.php\n.htaccess\nsessions/**\nlogs/**\ncache/**\nbackups/**\ntemplates/admin.php",
             'pre_deploy_hook' => '',
             'post_deploy_hook' => '',
             'enable_snapshots' => 1,

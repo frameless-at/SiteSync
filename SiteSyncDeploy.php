@@ -30,6 +30,19 @@ class SiteSyncDeploy extends Wire {
     /** @var array Denylist patterns (already trimmed) */
     protected $denylist = [];
 
+    /**
+     * Files that are NEVER touched by the deploy, regardless of user config.
+     * These are PW-bootstrap paths whose deletion would lock the user out of
+     * the admin (and therefore out of the recovery UI).
+     */
+    const HARDCODED_PROTECTED = [
+        'templates/admin.php',
+        'config.php',
+        'config-dev.php',
+        '.htaccess',
+        'install.php',
+    ];
+
     /** @var resource|null File handle for the active lock */
     protected $lockHandle = null;
 
@@ -362,6 +375,7 @@ class SiteSyncDeploy extends Wire {
      * Returns true if a path is in the allowlist AND not in the denylist.
      */
     public function isPathAllowed(string $path): bool {
+        if (in_array($path, self::HARDCODED_PROTECTED, true)) return false;
         if ($this->matchesAny($path, $this->denylist)) return false;
         if (empty($this->allowlist)) return true; // empty allowlist = allow everything (besides denylist)
         return $this->matchesAny($path, $this->allowlist);
