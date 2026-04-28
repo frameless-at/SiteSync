@@ -353,7 +353,12 @@ class SiteSync extends Process {
         $modules = $this->wire('modules');
         $sanitizer = $this->wire('sanitizer');
 
-        // Show last 10 entries, newest first
+        $csrfName = $this->wire('session')->CSRF->getTokenName();
+        $csrfValue = $this->wire('session')->CSRF->getTokenValue();
+
+        // Total entries — needed to translate the displayed (reversed) index
+        // back to the absolute index in the persisted history array.
+        $total = count($history);
         $recent = array_reverse(array_slice($history, -10));
 
         /** @var MarkupAdminDataTable $table */
@@ -365,16 +370,54 @@ class SiteSync extends Process {
             $this->_('To'),
             $this->_('Commit'),
             $this->_('Source'),
+            $this->_('Snapshot'),
+            $this->_('Action'),
         ]);
 
-        foreach ($recent as $entry) {
+        foreach ($recent as $i => $entry) {
+            // Absolute index in the persisted history (rollback handler uses it)
+            $absIdx = $total - 1 - $i;
+
             $when = !empty($entry['timestamp']) ? wireRelativeTimeStr($entry['timestamp']) : '–';
             $from = !empty($entry['from_branch']) ? $sanitizer->entities($entry['from_branch']) : '–';
             $to   = !empty($entry['to_branch'])   ? $sanitizer->entities($entry['to_branch'])   : '–';
             $sha  = !empty($entry['to_sha'])      ? '<code>' . substr($entry['to_sha'], 0, 7) . '</code>' : '–';
             $src  = $sanitizer->entities($entry['source'] ?? '');
+            $snap = !empty($entry['snapshot'])
+                ? '<code style="font-size:11px">' . $sanitizer->entities($entry['snapshot']) . '</code>'
+                : '–';
 
-            $table->row([$when, $from, $to, $sha, $src]);
+            // Rollback only available when there's a previous branch to go back to,
+            // and we're not currently on it (avoids redeploying the live state).
+            $rollback = '–';
+            $isCurrent = ($entry['to_branch'] === $this->active_branch
+                && $entry['to_sha']    === $this->last_commit_sha);
+
+            if (!empty($entry['from_branch']) && $isCurrent) {
+                $confirmMsg = sprintf(
+                    $this->_('Rollback /site/ to "%s" (commit %s)?'),
+                    $entry['from_branch'],
+                    substr($entry['from_sha'] ?? '', 0, 7)
+                );
+                $formId = 'sitesync-rollback-' . $absIdx;
+                $rollback = sprintf(
+                    '<form method="post" action="./rollback/" style="display:none" id="%s">' .
+                    '<input type="hidden" name="%s" value="%s">' .
+                    '<input type="hidden" name="entry" value="%d">' .
+                    '</form>' .
+                    '<a href="#" onclick="if(confirm(\'%s\')){document.getElementById(\'%s\').submit()};return false">' .
+                    '<i class="fa fa-undo"></i> %s</a>',
+                    $formId,
+                    $sanitizer->entities($csrfName),
+                    $sanitizer->entities($csrfValue),
+                    $absIdx,
+                    $sanitizer->entities($confirmMsg),
+                    $formId,
+                    $this->_('Rollback')
+                );
+            }
+
+            $table->row([$when, $from, $to, $sha, $src, $snap, $rollback]);
         }
 
         return '<h3 style="margin-top:2em">' . $this->_('Recent deploys') . '</h3>' . $table->render();
@@ -436,6 +479,56 @@ class SiteSync extends Process {
         } catch (\Throwable $e) {
             $this->error($this->_('Switch failed: ') . $e->getMessage());
             $this->wire('log')->save('sitesync', "Switch FAILED for branch {$branch}: " . $e->getMessage());
+        }
+
+        $session->redirect('../');
+        return '';
+    }
+
+    // =========================================================================
+    // Admin: Rollback action (POST only)
+    // =========================================================================
+
+    public function ___executeRollback(): string {
+        $session = $this->wire('session');
+
+        if ($this->wire('input')->requestMethod() !== 'POST') {
+            $session->redirect('../');
+            return '';
+        }
+
+        $session->CSRF->validate();
+
+        $entryIdx = (int)$this->wire('input')->post('entry');
+        $history = json_decode($this->switch_history ?: '[]', true);
+
+        if (!is_array($history) || !isset($history[$entryIdx])) {
+            $this->error($this->_('Rollback target not found in history.'));
+            $session->redirect('../');
+            return '';
+        }
+
+        $entry = $history[$entryIdx];
+        $targetBranch = $entry['from_branch'] ?? '';
+        $targetSha    = $entry['from_sha'] ?? '';
+
+        if (empty($targetBranch) || empty($targetSha)) {
+            $this->error($this->_('No previous deploy to roll back to.'));
+            $session->redirect('../');
+            return '';
+        }
+
+        try {
+            $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+            $result = $deployer->deploy($targetBranch, 'rollback', $targetSha);
+
+            $this->message(sprintf(
+                $this->_('Rolled back to "%s" @ %s – %d file(s) updated, %d file(s) deleted.'),
+                $targetBranch, $result['sha'], $result['updated'], $result['deleted']
+            ));
+        } catch (\Throwable $e) {
+            $this->error($this->_('Rollback failed: ') . $e->getMessage());
+            $this->wire('log')->save('sitesync', "Rollback FAILED to {$targetBranch}@{$targetSha}: " . $e->getMessage());
         }
 
         $session->redirect('../');

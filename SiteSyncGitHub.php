@@ -306,6 +306,43 @@ class SiteSyncGitHub {
     }
 
     /**
+     * Get the file tree for a specific commit SHA (used by rollback).
+     *
+     * Unlike getTree() which resolves a branch HEAD, this resolves an
+     * exact commit — even if the branch has moved on since.
+     *
+     * @return array Same shape as getTree()
+     * @throws SiteSyncException
+     */
+    public function getTreeByCommit(string $owner, string $repo, string $commitSha): array {
+        $commit = $this->apiRequest(
+            "https://api.github.com/repos/{$owner}/{$repo}/commits/" . urlencode($commitSha)
+        );
+        $treeSha = $commit['commit']['tree']['sha'] ?? '';
+        if (empty($treeSha)) {
+            throw new SiteSyncException("Could not resolve tree SHA for commit {$commitSha}");
+        }
+
+        $url = "https://api.github.com/repos/{$owner}/{$repo}/git/trees/{$treeSha}?recursive=1";
+        $response = $this->apiRequest($url);
+
+        if (!empty($response['truncated'])) {
+            throw new SiteSyncException("Repository tree is too large for differential sync.");
+        }
+
+        $files = [];
+        foreach ($response['tree'] as $entry) {
+            $files[] = [
+                'path' => $entry['path'],
+                'sha' => $entry['sha'],
+                'size' => $entry['size'] ?? 0,
+                'type' => $entry['type'],
+            ];
+        }
+        return $files;
+    }
+
+    /**
      * Download a single file's content by its blob SHA
      *
      * @param string $owner Repository owner

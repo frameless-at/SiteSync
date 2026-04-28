@@ -9,11 +9,14 @@ require_once __DIR__ . '/SiteSyncGitHub.php';
  *
  * Performs a differential sync of a GitHub branch into the live /site/ directory.
  *
- * Phase 1: direct writes, no atomic-tmp+rename layer, no snapshots, no lock.
- *           Path-allowlist/denylist are applied before diff.
- * Phase 2: atomic writes, lock-file, snapshots, switch history.
+ * Phase 2: lock-file, atomic writes (tmp+rename), snapshots with retention,
+ *          rollback to exact branch+commit via getTreeByCommit().
  */
 class SiteSyncDeploy extends Wire {
+
+    const LOCK_FILE      = '.lock';
+    const TMP_SUFFIX     = '.sitesync-tmp';
+    const SNAPSHOT_DIRS  = ['templates', 'modules', 'classes'];
 
     /** @var SiteSync */
     protected $module;
@@ -27,6 +30,9 @@ class SiteSyncDeploy extends Wire {
     /** @var array Denylist patterns (already trimmed) */
     protected $denylist = [];
 
+    /** @var resource|null File handle for the active lock */
+    protected $lockHandle = null;
+
     public function __construct(SiteSync $module, SiteSyncGitHub $github) {
         $this->module = $module;
         $this->github = $github;
@@ -39,14 +45,18 @@ class SiteSyncDeploy extends Wire {
     // =========================================================================
 
     /**
-     * Deploy a GitHub branch to /site/.
+     * Deploy a GitHub branch (or a specific commit on it) to /site/.
      *
-     * @param string $branch Target branch
-     * @param string $source 'manual' | 'webhook' | 'rollback'
-     * @return array ['status' => 'synced'|'up_to_date', 'updated' => int, 'deleted' => int, 'sha' => string]
+     * When $commitSha is given (rollback case), the tree is resolved by that
+     * exact commit — even if the branch HEAD has moved on since.
+     *
+     * @param string $branch    Target branch name (used for state + display)
+     * @param string $source    'manual' | 'webhook' | 'rollback'
+     * @param string $commitSha Optional commit SHA for exact-commit deploys
+     * @return array ['status' => 'synced'|'up_to_date', 'updated' => int, 'deleted' => int, 'sha' => string, 'snapshot' => string]
      * @throws SiteSyncException
      */
-    public function deploy(string $branch, string $source = 'manual'): array {
+    public function deploy(string $branch, string $source = 'manual', string $commitSha = ''): array {
         $parsed = $this->module->parseRepoUrl((string)$this->module->repo_url);
         if (!$parsed) {
             throw new SiteSyncException('Repository URL is not configured or invalid.');
@@ -57,109 +67,291 @@ class SiteSyncDeploy extends Wire {
         $siteDir = $this->wire('config')->paths->site;
         $log = $this->wire('log');
 
-        // 1. Fetch branch + remote tree
-        $branchData = $this->github->getBranchRaw($owner, $repo, $branch);
-        $branchSha = $branchData['commit']['sha'];
-        $remoteTree = $this->github->getTree($owner, $repo, $branch, $branchData);
+        // ── 1. Acquire lock (released in finally) ─────────────────────────
+        $this->acquireLock();
 
-        // 2. Build remote map (path => blob sha), filtered by allowlist+denylist
-        $remoteFiles = [];
-        foreach ($remoteTree as $entry) {
-            if ($entry['type'] !== 'blob') continue;
-
-            $path = $entry['path'];
-            if (strpos($path, '..') !== false || $path[0] === '/') {
-                throw new SiteSyncException("Suspicious path in remote tree: {$path}");
-            }
-            if (!$this->isPathAllowed($path)) continue;
-
-            $remoteFiles[$path] = $entry['sha'];
-        }
-
-        // 3. Build local map (only files within the allowlist scope)
-        $localFiles = $this->buildLocalFileMap($siteDir);
-
-        // 4. Determine diff
-        $toUpdate = [];
-        $toDelete = [];
-        foreach ($remoteFiles as $path => $sha) {
-            if (!isset($localFiles[$path]) || $localFiles[$path] !== $sha) {
-                $toUpdate[$path] = $sha;
-            }
-        }
-        foreach ($localFiles as $path => $sha) {
-            if (!isset($remoteFiles[$path])) {
-                $toDelete[] = $path;
-            }
-        }
-
-        $log->save('sitesync', sprintf(
-            '[%s] Deploy branch "%s": %d remote, %d local, %d to update, %d to delete',
-            $source, $branch, count($remoteFiles), count($localFiles),
-            count($toUpdate), count($toDelete)
-        ));
-
-        // 5. Up to date? Persist branch + sha and exit.
-        if (empty($toUpdate) && empty($toDelete)) {
-            $this->persistDeployState($branch, $branchSha, $source);
-            return ['status' => 'up_to_date', 'updated' => 0, 'deleted' => 0, 'sha' => substr($branchSha, 0, 7)];
-        }
-
-        // 6. Run pre-deploy hook (if configured)
-        $this->runHook((string)$this->module->pre_deploy_hook, 'pre');
-
-        // 7. Write changed files (Phase 1: direct write — Phase 2 adds atomic tmp+rename)
-        $updated = 0;
-        foreach ($toUpdate as $path => $sha) {
-            $filePath = $siteDir . $path;
-            $fileDir  = dirname($filePath);
-
-            if (!is_dir($fileDir)) {
-                $this->wire('files')->mkdir($fileDir, true);
+        try {
+            // ── 2. Fetch remote tree (by commit SHA for rollback, else by branch HEAD)
+            if ($commitSha !== '') {
+                $remoteTree = $this->github->getTreeByCommit($owner, $repo, $commitSha);
+                $resolvedSha = $commitSha;
+            } else {
+                $branchData = $this->github->getBranchRaw($owner, $repo, $branch);
+                $resolvedSha = $branchData['commit']['sha'];
+                $remoteTree = $this->github->getTree($owner, $repo, $branch, $branchData);
             }
 
-            $content = $this->github->downloadBlob($owner, $repo, $sha);
-            if (file_put_contents($filePath, $content) === false) {
-                throw new SiteSyncException("Cannot write file: {$path} – check directory permissions (need 770)");
+            // ── 3. Build filtered remote map ──────────────────────────────
+            $remoteFiles = [];
+            foreach ($remoteTree as $entry) {
+                if ($entry['type'] !== 'blob') continue;
+
+                $path = $entry['path'];
+                if (strpos($path, '..') !== false || $path[0] === '/') {
+                    throw new SiteSyncException("Suspicious path in remote tree: {$path}");
+                }
+                if (!$this->isPathAllowed($path)) continue;
+
+                $remoteFiles[$path] = $entry['sha'];
             }
-            $log->save('sitesync', sprintf('  Updated: %s (%d bytes)', $path, strlen($content)));
-            $updated++;
+
+            // ── 4. Build local map ────────────────────────────────────────
+            $localFiles = $this->buildLocalFileMap($siteDir);
+
+            // ── 5. Diff ───────────────────────────────────────────────────
+            $toUpdate = [];
+            $toDelete = [];
+            foreach ($remoteFiles as $path => $sha) {
+                if (!isset($localFiles[$path]) || $localFiles[$path] !== $sha) {
+                    $toUpdate[$path] = $sha;
+                }
+            }
+            foreach ($localFiles as $path => $sha) {
+                if (!isset($remoteFiles[$path])) $toDelete[] = $path;
+            }
+
+            $log->save('sitesync', sprintf(
+                '[%s] Deploy branch "%s"%s: %d remote, %d local, %d to update, %d to delete',
+                $source, $branch,
+                $commitSha !== '' ? " @ {$commitSha}" : '',
+                count($remoteFiles), count($localFiles),
+                count($toUpdate), count($toDelete)
+            ));
+
+            // ── 6. Up-to-date short-circuit (still records state) ─────────
+            if (empty($toUpdate) && empty($toDelete)) {
+                $this->persistDeployState($branch, $resolvedSha, $source, '');
+                return [
+                    'status' => 'up_to_date',
+                    'updated' => 0,
+                    'deleted' => 0,
+                    'sha' => substr($resolvedSha, 0, 7),
+                    'snapshot' => '',
+                ];
+            }
+
+            // ── 7. Snapshot current state BEFORE any mutation ─────────────
+            $snapshotPath = $this->createSnapshot($branch);
+
+            // ── 8. Pre-deploy hook ────────────────────────────────────────
+            $this->runHook((string)$this->module->pre_deploy_hook, 'pre');
+
+            // ── 9. Atomic writes: pass 1 download all to .sitesync-tmp ────
+            $tmpEntries = [];
+            try {
+                foreach ($toUpdate as $path => $sha) {
+                    $finalPath = $siteDir . $path;
+                    $fileDir   = dirname($finalPath);
+                    if (!is_dir($fileDir)) {
+                        $this->wire('files')->mkdir($fileDir, true);
+                    }
+
+                    $tmpPath = $finalPath . self::TMP_SUFFIX;
+                    $content = $this->github->downloadBlob($owner, $repo, $sha);
+                    if (file_put_contents($tmpPath, $content) === false) {
+                        throw new SiteSyncException("Cannot write tmp file: {$tmpPath} – check directory permissions (need 770)");
+                    }
+                    $tmpEntries[] = [
+                        'tmp' => $tmpPath,
+                        'final' => $finalPath,
+                        'rel' => $path,
+                        'size' => strlen($content),
+                    ];
+                }
+            } catch (\Throwable $e) {
+                // Pass-1 failure: nothing has been renamed yet — clean up all tmps.
+                $this->cleanupTmps($tmpEntries);
+                throw $e;
+            }
+
+            // ── 10. Atomic writes: pass 2 rename each tmp -> final ────────
+            $updated = 0;
+            foreach ($tmpEntries as $i => $entry) {
+                if (!@rename($entry['tmp'], $entry['final'])) {
+                    // Rename only fails on POSIX in pathological cases (cross-device,
+                    // out of inodes, perms changed mid-deploy). No clean recovery —
+                    // log, clean up the not-yet-renamed tmps, and abort.
+                    $log->save('sitesync', "FAILED rename: {$entry['tmp']} -> {$entry['final']}");
+                    $this->cleanupTmps(array_slice($tmpEntries, $i));
+                    throw new SiteSyncException("Atomic rename failed for {$entry['final']}");
+                }
+                $log->save('sitesync', sprintf('  Updated: %s (%d bytes)', $entry['rel'], $entry['size']));
+                $updated++;
+            }
+
+            // ── 11. Deletions (only within allow-/not-deny scope) ─────────
+            $deleted = 0;
+            foreach ($toDelete as $path) {
+                $filePath = $siteDir . $path;
+                if (is_file($filePath) && @unlink($filePath)) $deleted++;
+            }
+            if ($deleted > 0) {
+                $this->removeEmptyDirectories($siteDir);
+            }
+
+            // ── 12. Refresh PW caches ─────────────────────────────────────
+            $this->wire('modules')->refresh();
+
+            // ── 13. Persist state + history ───────────────────────────────
+            $this->persistDeployState($branch, $resolvedSha, $source, $snapshotPath);
+
+            // ── 14. Post-deploy hook ──────────────────────────────────────
+            $this->runHook((string)$this->module->post_deploy_hook, 'post');
+
+            $log->save('sitesync', sprintf(
+                '[%s] Deployed "%s" (commit %s) – %d updated, %d deleted, snapshot=%s',
+                $source, $branch, substr($resolvedSha, 0, 7), $updated, $deleted,
+                $snapshotPath ? basename($snapshotPath) : '-'
+            ));
+
+            return [
+                'status' => 'synced',
+                'updated' => $updated,
+                'deleted' => $deleted,
+                'sha' => substr($resolvedSha, 0, 7),
+                'snapshot' => $snapshotPath,
+            ];
+        } finally {
+            $this->releaseLock();
+        }
+    }
+
+    // =========================================================================
+    // Lock file
+    // =========================================================================
+
+    /**
+     * Acquire an exclusive non-blocking lock.
+     * Throws if another deploy is currently running.
+     */
+    protected function acquireLock(): void {
+        $lockPath = $this->cacheDir() . self::LOCK_FILE;
+
+        $handle = @fopen($lockPath, 'c');
+        if (!$handle) {
+            throw new SiteSyncException("Cannot create lock file at {$lockPath}");
+        }
+        if (!flock($handle, LOCK_EX | LOCK_NB)) {
+            fclose($handle);
+            throw new SiteSyncException('Another deploy is in progress. Try again in a moment.');
+        }
+        // Record PID for diagnostics
+        ftruncate($handle, 0);
+        fwrite($handle, (string)getmypid() . "\n" . date('c'));
+        fflush($handle);
+        $this->lockHandle = $handle;
+    }
+
+    protected function releaseLock(): void {
+        if (!$this->lockHandle) return;
+        @flock($this->lockHandle, LOCK_UN);
+        @fclose($this->lockHandle);
+        $this->lockHandle = null;
+    }
+
+    // =========================================================================
+    // Snapshots
+    // =========================================================================
+
+    /**
+     * Create a tar.gz of templates/, modules/, classes/ before mutation.
+     * Returns absolute path to the snapshot, or '' if disabled / unsupported / failed.
+     */
+    protected function createSnapshot(string $targetBranch): string {
+        if (empty($this->module->enable_snapshots)) return '';
+        if (!class_exists('\\PharData')) {
+            $this->wire('log')->save('sitesync', 'Snapshot skipped: PharData (phar extension) not available');
+            return '';
         }
 
-        // 8. Delete files that no longer exist remotely (only inside allow- and not in deny-scope)
-        $deleted = 0;
-        foreach ($toDelete as $path) {
-            $filePath = $siteDir . $path;
-            if (is_file($filePath) && @unlink($filePath)) {
-                $deleted++;
+        $snapDir = $this->cacheDir() . 'snapshots/';
+        if (!is_dir($snapDir)) {
+            $this->wire('files')->mkdir($snapDir, true);
+        }
+
+        $siteDir = rtrim($this->wire('config')->paths->site, '/') . '/';
+        $fromBranch = $this->module->active_branch ?: 'init';
+        $stamp = date('Ymd-His');
+        $base = 'snap-'
+            . preg_replace('/[^a-zA-Z0-9_-]/', '_', $fromBranch)
+            . '-' . $stamp;
+
+        $tarPath = $snapDir . $base . '.tar';
+
+        try {
+            // PharData throws when given an existing file
+            if (is_file($tarPath))      @unlink($tarPath);
+            if (is_file($tarPath . '.gz')) @unlink($tarPath . '.gz');
+
+            $phar = new \PharData($tarPath);
+
+            foreach (self::SNAPSHOT_DIRS as $sub) {
+                $absSub = $siteDir . $sub;
+                if (!is_dir($absSub)) continue;
+
+                $iter = new \RecursiveIteratorIterator(
+                    new \RecursiveDirectoryIterator($absSub, \RecursiveDirectoryIterator::SKIP_DOTS),
+                    \RecursiveIteratorIterator::LEAVES_ONLY
+                );
+                foreach ($iter as $file) {
+                    if (!$file->isFile()) continue;
+                    $rel = substr($file->getPathname(), strlen($siteDir));
+                    $rel = str_replace(DIRECTORY_SEPARATOR, '/', $rel);
+                    $phar->addFile($file->getPathname(), $rel);
+                }
+            }
+
+            $phar->compress(\Phar::GZ);
+            unset($phar);
+            @unlink($tarPath); // remove the uncompressed tar once .tar.gz exists
+
+            $finalPath = $tarPath . '.gz';
+            $this->pruneSnapshots($snapDir);
+            return $finalPath;
+        } catch (\Throwable $e) {
+            $this->wire('log')->save('sitesync', "Snapshot failed (continuing deploy without snapshot): " . $e->getMessage());
+            // Best-effort cleanup of partials
+            if (is_file($tarPath)) @unlink($tarPath);
+            return '';
+        }
+    }
+
+    /**
+     * Keep only the N newest snapshots (by mtime), delete the rest.
+     */
+    protected function pruneSnapshots(string $snapDir): void {
+        $retain = max(1, (int)$this->module->snapshot_retention);
+        $files = glob($snapDir . 'snap-*.tar.gz') ?: [];
+        if (count($files) <= $retain) return;
+
+        usort($files, function ($a, $b) {
+            return filemtime($b) - filemtime($a);
+        });
+        foreach (array_slice($files, $retain) as $old) {
+            @unlink($old);
+        }
+    }
+
+    /**
+     * Cache dir under site/assets/ — created on demand.
+     */
+    protected function cacheDir(): string {
+        $dir = $this->wire('config')->paths->assets . 'cache/SiteSync/';
+        if (!is_dir($dir)) {
+            $this->wire('files')->mkdir($dir, true);
+        }
+        return $dir;
+    }
+
+    /**
+     * Delete a list of tmp files (used on failure).
+     */
+    protected function cleanupTmps(array $tmpEntries): void {
+        foreach ($tmpEntries as $entry) {
+            if (!empty($entry['tmp']) && is_file($entry['tmp'])) {
+                @unlink($entry['tmp']);
             }
         }
-
-        // 9. Clean up empty directories within the synced scope
-        if ($deleted > 0) {
-            $this->removeEmptyDirectories($siteDir);
-        }
-
-        // 10. Refresh PW caches
-        $this->wire('modules')->refresh();
-
-        // 11. Persist state
-        $this->persistDeployState($branch, $branchSha, $source);
-
-        // 12. Run post-deploy hook
-        $this->runHook((string)$this->module->post_deploy_hook, 'post');
-
-        $log->save('sitesync', sprintf(
-            '[%s] Deployed branch "%s" (commit %s) – %d updated, %d deleted',
-            $source, $branch, substr($branchSha, 0, 7), $updated, $deleted
-        ));
-
-        return [
-            'status' => 'synced',
-            'updated' => $updated,
-            'deleted' => $deleted,
-            'sha' => substr($branchSha, 0, 7),
-        ];
     }
 
     // =========================================================================
@@ -268,6 +460,9 @@ class SiteSyncDeploy extends Wire {
             // Normalize Windows separators just in case
             $rel = str_replace(DIRECTORY_SEPARATOR, '/', $rel);
 
+            // Ignore tmp files left behind by a crashed deploy
+            if (substr($rel, -strlen(self::TMP_SUFFIX)) === self::TMP_SUFFIX) continue;
+
             if (!$this->isPathAllowed($rel)) continue;
 
             $content = file_get_contents($fullPath);
@@ -329,7 +524,7 @@ class SiteSyncDeploy extends Wire {
     // State persistence
     // =========================================================================
 
-    protected function persistDeployState(string $branch, string $sha, string $source): void {
+    protected function persistDeployState(string $branch, string $sha, string $source, string $snapshotPath = ''): void {
         $modules = $this->wire('modules');
 
         $previousBranch = $this->module->active_branch ?: '';
@@ -345,7 +540,7 @@ class SiteSyncDeploy extends Wire {
             'to_branch' => $branch,
             'to_sha' => $sha,
             'source' => $source,
-            'snapshot' => '',
+            'snapshot' => $snapshotPath ? basename($snapshotPath) : '',
         ];
         // Keep last 50 entries
         if (count($history) > 50) {
