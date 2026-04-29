@@ -844,13 +844,20 @@ class SiteSyncDeploy extends Wire {
             $history = array_slice($history, -50);
         }
 
-        $modules->saveConfig($this->module, [
-            'active_branch' => $branch,
+        // PW's Modules::saveConfig($module, array) REPLACES the whole config
+        // record with the keys passed in. Persisting only the deploy-state
+        // fields here would wipe github_token, webhook_secret, repo_url,
+        // path filters and every other module setting. Load the existing
+        // config first and merge the new values on top so unrelated fields
+        // survive each deploy.
+        $current = $modules->getConfig($this->module);
+        $modules->saveConfig($this->module, array_merge($current, [
+            'active_branch'   => $branch,
             'last_commit_sha' => $sha,
-            'last_synced' => date('c'),
-            'webhook_active' => $source === 'webhook' ? 1 : (int)$this->module->webhook_active,
-            'switch_history' => json_encode($history),
-        ]);
+            'last_synced'     => date('c'),
+            'webhook_active'  => $source === 'webhook' ? 1 : (int)$this->module->webhook_active,
+            'switch_history'  => json_encode($history),
+        ]));
 
         // Reflect on the live module instance
         $this->module->active_branch   = $branch;
