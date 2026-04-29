@@ -196,7 +196,12 @@ class SiteSyncDeploy extends Wire {
                     $finalPath = $siteDir . $path;
                     $fileDir   = dirname($finalPath);
                     if (!is_dir($fileDir)) {
-                        $this->wire('files')->mkdir($fileDir, true);
+                        if (!$this->wire('files')->mkdir($fileDir, true)) {
+                            throw new SiteSyncException(sprintf(
+                                'Cannot create directory %s – parent permissions deny mkdir to the PHP user (%s).',
+                                $fileDir, $this->getDeployUser()
+                            ));
+                        }
                     }
 
                     // Preserve permissions of the file we're about to replace.
@@ -210,9 +215,25 @@ class SiteSyncDeploy extends Wire {
                         : ($this->wire('config')->chmodFile ? intval($this->wire('config')->chmodFile, 8) : 0644);
 
                     $tmpPath = $finalPath . self::TMP_SUFFIX;
+
+                    // A previous deploy that aborted between pass-1 and pass-2
+                    // may have left a stale .sitesync-tmp behind. If its perms
+                    // exclude the current PHP user it would also block the new
+                    // file_put_contents below. Drop it first so the path is
+                    // free; buildLocalFileMap already ignores the suffix so
+                    // there's no diff impact.
+                    if (is_file($tmpPath)) @unlink($tmpPath);
+
                     $content = $this->github->downloadBlob($owner, $repo, $sha);
-                    if (file_put_contents($tmpPath, $content) === false) {
-                        throw new SiteSyncException("Cannot write tmp file: {$tmpPath} – check directory permissions (need 770)");
+                    if (@file_put_contents($tmpPath, $content) === false) {
+                        $err = error_get_last();
+                        $why = $err && !empty($err['message']) ? $err['message'] : 'unknown error';
+                        throw new SiteSyncException(sprintf(
+                            'Cannot write tmp file: %s – %s. Directory writable by %s: %s. '
+                            . 'Recovery: remove stale "*.sitesync-tmp" files and verify the directory is writable by the PHP user.',
+                            $tmpPath, $why, $this->getDeployUser(),
+                            is_writable($fileDir) ? 'yes' : 'no'
+                        ));
                     }
                     @chmod($tmpPath, $preservePerms);
                     $tmpEntries[] = [
@@ -598,6 +619,19 @@ class SiteSyncDeploy extends Wire {
             'up_to_date'   => $updateCount === 0 && $deleteCount === 0,
             'blocked'      => $blocked,
         ];
+    }
+
+    /**
+     * Username running this PHP process – inlined here so error messages
+     * can name the actor that lacks the required permissions, without a
+     * round-trip to SiteSync.module.php's similar helper.
+     */
+    protected function getDeployUser(): string {
+        if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+            $info = @posix_getpwuid(posix_geteuid());
+            if (!empty($info['name'])) return $info['name'];
+        }
+        return get_current_user() ?: 'unknown';
     }
 
     /**
