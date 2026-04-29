@@ -641,17 +641,38 @@ class SiteSync extends Process {
                 && $entry['to_sha']    === $this->last_commit_sha);
 
             // Action precedence:
-            //   1. Rollback to a previous deploy (when this row is the live one
-            //      and a from_branch exists to roll back to).
-            //   2. Restore from the pre-deploy snapshot (only available on the
-            //      initial deploy, where there is no prior deploy state but
-            //      the snapshot still captures what /site/ looked like before).
+            //   1. Current row -> no rollback (already there). The (initial)
+            //      entry, which has no prior deploy state, gets a snapshot
+            //      restore link instead so the user can go back to what
+            //      /site/ looked like before SiteSync ever touched it.
+            //   2. Any other row -> rollback to THAT row's to_branch/to_sha,
+            //      i.e. "bring /site/ back to the state this entry records".
             $action = $emptyMuted;
-            if (!empty($entry['from_branch']) && $isCurrent) {
+            if ($isCurrent) {
+                if (empty($entry['from_branch']) && !empty($entry['snapshot']) && is_file($snapDir . $entry['snapshot'])) {
+                    $confirmMsg = $this->_('Extract pre-deploy snapshot back into /site/? Existing files will be overwritten.');
+                    $formId = 'sitesync-restore-' . $absIdx;
+                    $action = sprintf(
+                        '<form method="post" action="./restore/" style="display:none" id="%s">' .
+                        '<input type="hidden" name="%s" value="%s">' .
+                        '<input type="hidden" name="entry" value="%d">' .
+                        '</form>' .
+                        '<a href="#" onclick="if(confirm(\'%s\')){document.getElementById(\'%s\').submit()};return false">' .
+                        '<i class="fa fa-history"></i> %s</a>',
+                        $formId,
+                        $sanitizer->entities($csrfName),
+                        $sanitizer->entities($csrfValue),
+                        $absIdx,
+                        $sanitizer->entities($confirmMsg),
+                        $formId,
+                        $this->_('Restore snapshot')
+                    );
+                }
+            } elseif (!empty($entry['to_branch']) && !empty($entry['to_sha'])) {
                 $confirmMsg = sprintf(
                     $this->_('Rollback /site/ to %s (commit %s)?'),
-                    $entry['from_branch'],
-                    substr($entry['from_sha'] ?? '', 0, 7)
+                    $entry['to_branch'],
+                    substr($entry['to_sha'], 0, 7)
                 );
                 $formId = 'sitesync-rollback-' . $absIdx;
                 $action = sprintf(
@@ -668,24 +689,6 @@ class SiteSync extends Process {
                     $sanitizer->entities($confirmMsg),
                     $formId,
                     $this->_('Rollback')
-                );
-            } elseif (empty($entry['from_branch']) && $isCurrent && !empty($entry['snapshot']) && is_file($snapDir . $entry['snapshot'])) {
-                $confirmMsg = $this->_('Extract pre-deploy snapshot back into /site/? Existing files will be overwritten.');
-                $formId = 'sitesync-restore-' . $absIdx;
-                $action = sprintf(
-                    '<form method="post" action="./restore/" style="display:none" id="%s">' .
-                    '<input type="hidden" name="%s" value="%s">' .
-                    '<input type="hidden" name="entry" value="%d">' .
-                    '</form>' .
-                    '<a href="#" onclick="if(confirm(\'%s\')){document.getElementById(\'%s\').submit()};return false">' .
-                    '<i class="fa fa-history"></i> %s</a>',
-                    $formId,
-                    $sanitizer->entities($csrfName),
-                    $sanitizer->entities($csrfValue),
-                    $absIdx,
-                    $sanitizer->entities($confirmMsg),
-                    $formId,
-                    $this->_('Restore snapshot')
                 );
             }
 
@@ -869,12 +872,12 @@ class SiteSync extends Process {
             return '';
         }
 
-        $entry = $history[$entryIdx];
-        $targetBranch = $entry['from_branch'] ?? '';
-        $targetSha    = $entry['from_sha'] ?? '';
+        $entry        = $history[$entryIdx];
+        $targetBranch = $entry['to_branch'] ?? '';
+        $targetSha    = $entry['to_sha'] ?? '';
 
         if (empty($targetBranch) || empty($targetSha)) {
-            $this->error($this->_('No previous deploy to roll back to.'));
+            $this->error($this->_('Selected history entry does not record a deploy target.'));
             $session->redirect('../');
             return '';
         }
