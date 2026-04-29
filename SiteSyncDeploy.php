@@ -189,20 +189,18 @@ class SiteSyncDeploy extends Wire {
             // ── 8. Pre-deploy hook ────────────────────────────────────────
             $this->runHook((string)$this->module->pre_deploy_hook, 'pre');
 
+            // ── 9. Pre-flight: every target directory must be writable ────
+            // Fail fast with the FULL list of unwritable dirs (and their
+            // owner/mode) instead of bailing on whichever one happens to be
+            // first. Cheap to do once before any blob downloads.
+            $this->ensureTargetsWritable($siteDir, $toUpdate);
+
             // ── 9. Atomic writes: pass 1 download all to .sitesync-tmp ────
             $tmpEntries = [];
             try {
                 foreach ($toUpdate as $path => $sha) {
                     $finalPath = $siteDir . $path;
                     $fileDir   = dirname($finalPath);
-                    if (!is_dir($fileDir)) {
-                        if (!$this->wire('files')->mkdir($fileDir, true)) {
-                            throw new SiteSyncException(sprintf(
-                                'Cannot create directory %s – parent permissions deny mkdir to the PHP user (%s).',
-                                $fileDir, $this->getDeployUser()
-                            ));
-                        }
-                    }
 
                     // Preserve permissions of the file we're about to replace.
                     // file_put_contents writes with current umask, which on a
@@ -622,6 +620,47 @@ class SiteSyncDeploy extends Wire {
     }
 
     /**
+     * Ensure every directory we'd need to write into during pass-1 of the
+     * deploy is writable by the PHP user. Creates missing parents (with the
+     * standard PW mkdir helper); if a directory cannot be created or an
+     * existing one is read-only it is collected into a single combined
+     * exception that names the deploy user, the offending paths, and the
+     * mode/owner of each so the operator can fix the source of the problem
+     * in one round-trip.
+     */
+    protected function ensureTargetsWritable(string $siteDir, array $toUpdate): void {
+        $bad = [];
+        $checked = [];
+        $deployUser = $this->getDeployUser();
+
+        foreach ($toUpdate as $path => $_sha) {
+            $fileDir = dirname($siteDir . $path);
+            if (isset($checked[$fileDir])) continue;
+            $checked[$fileDir] = true;
+
+            if (!is_dir($fileDir)) {
+                if (!$this->wire('files')->mkdir($fileDir, true)) {
+                    $parent = dirname($fileDir);
+                    $bad[] = $fileDir . ' (mkdir failed; parent: ' . $this->describeDirPermissions($parent) . ')';
+                }
+                continue;
+            }
+            if (!is_writable($fileDir)) {
+                $bad[] = $fileDir . ' (' . $this->describeDirPermissions($fileDir) . ')';
+            }
+        }
+
+        if (empty($bad)) return;
+
+        throw new SiteSyncException(sprintf(
+            "Refusing to deploy: %d directory/directories are not writable by the PHP user (%s):\n%s\n\n"
+            . 'Fix on the server: chmod the listed paths to 770 (or grant the PHP user write access via group membership / ACLs), '
+            . 'then retry the switch. SiteSync does not adjust permissions itself.',
+            count($bad), $deployUser, '  ' . implode("\n  ", $bad)
+        ));
+    }
+
+    /**
      * Username running this PHP process – inlined here so error messages
      * can name the actor that lacks the required permissions, without a
      * round-trip to SiteSync.module.php's similar helper.
@@ -630,8 +669,36 @@ class SiteSyncDeploy extends Wire {
         if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
             $info = @posix_getpwuid(posix_geteuid());
             if (!empty($info['name'])) return $info['name'];
+            if (function_exists('posix_geteuid')) return 'uid=' . posix_geteuid();
         }
-        return get_current_user() ?: 'unknown';
+        $user = get_current_user();
+        return $user !== '' ? $user : 'unknown PHP user';
+    }
+
+    /**
+     * Resolve owner + permission bits of a directory into a human-readable
+     * one-liner ("rwxr-x--- owned by user1234:www-data"). Used to make the
+     * "directory not writable" diagnostic concrete enough that the operator
+     * can fix it without further investigation.
+     */
+    protected function describeDirPermissions(string $dir): string {
+        if (!is_dir($dir)) return 'does not exist';
+        $mode  = fileperms($dir);
+        $modeOctal = substr(sprintf('%o', $mode), -4);
+        $ownerUid = @fileowner($dir);
+        $groupGid = @filegroup($dir);
+        $ownerName = $groupName = '';
+        if (function_exists('posix_getpwuid') && $ownerUid !== false) {
+            $info = @posix_getpwuid($ownerUid);
+            $ownerName = $info['name'] ?? ('uid=' . $ownerUid);
+        }
+        if (function_exists('posix_getgrgid') && $groupGid !== false) {
+            $info = @posix_getgrgid($groupGid);
+            $groupName = $info['name'] ?? ('gid=' . $groupGid);
+        }
+        $owner = ($ownerName !== '' ? $ownerName : (string)$ownerUid);
+        $group = ($groupName !== '' ? $groupName : (string)$groupGid);
+        return sprintf('mode=%s, owner=%s:%s', $modeOctal, $owner, $group);
     }
 
     /**
