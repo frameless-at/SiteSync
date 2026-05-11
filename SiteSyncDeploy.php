@@ -17,6 +17,7 @@ class SiteSyncDeploy extends Wire {
     const LOCK_FILE      = '.lock';
     const TMP_SUFFIX     = '.sitesync-tmp';
     const SNAPSHOT_DIRS  = ['templates', 'modules', 'classes'];
+    const MANAGED_FILES  = 'managed-files.json';
 
     /** @var SiteSync */
     protected $module;
@@ -144,7 +145,16 @@ class SiteSyncDeploy extends Wire {
             // ── 4. Build local map ────────────────────────────────────────
             $localFiles = $this->buildLocalFileMap($siteDir);
 
+            // ── 4b. Load the "what SiteSync has written before" set ───────
+            $managed = $this->loadManagedFiles();
+
             // ── 5. Diff ───────────────────────────────────────────────────
+            // toUpdate: every remote path that is new locally or differs in
+            //           blob SHA.
+            // toDelete: ONLY paths that SiteSync wrote in a previous deploy
+            //           (still in the managed set) and are not in the remote
+            //           anymore. User-installed files / modules that never
+            //           went through SiteSync stay untouched.
             $toUpdate = [];
             $toDelete = [];
             foreach ($remoteFiles as $path => $sha) {
@@ -152,7 +162,8 @@ class SiteSyncDeploy extends Wire {
                     $toUpdate[$path] = $sha;
                 }
             }
-            foreach ($localFiles as $path => $sha) {
+            foreach ($localFiles as $path => $_sha) {
+                if (!isset($managed[$path])) continue;
                 if (!isset($remoteFiles[$path])) $toDelete[] = $path;
             }
 
@@ -174,6 +185,11 @@ class SiteSyncDeploy extends Wire {
             // ── 6. Up-to-date short-circuit (still records state) ─────────
             if (empty($toUpdate) && empty($toDelete)) {
                 $this->persistDeployState($branch, $resolvedSha, $source, '');
+                // Trim the managed set against the current remote: a no-op
+                // deploy still has the right to drop paths that have been
+                // removed from the branch and from disk in parallel, so a
+                // later deploy doesn't keep them around as ghost entries.
+                $this->saveManagedFiles($managed, $remoteFiles, []);
                 return [
                     'status' => 'up_to_date',
                     'updated' => 0,
@@ -277,6 +293,15 @@ class SiteSyncDeploy extends Wire {
 
             // ── 13. Persist state + history ───────────────────────────────
             $this->persistDeployState($branch, $resolvedSha, $source, $snapshotPath);
+
+            // ── 13b. Update the managed-files set ─────────────────────────
+            // From now on these paths count as "SiteSync-managed" – the
+            // next deploy may delete them if they vanish from the branch.
+            // Paths that existed locally but weren't in toUpdate / didn't
+            // need to be written (already matched the branch byte for byte)
+            // stay unmanaged so SiteSync doesn't silently claim ownership
+            // of files it never actually touched.
+            $this->saveManagedFiles($managed, $remoteFiles, $toUpdate);
 
             // ── 14. Post-deploy hook ──────────────────────────────────────
             $this->runHook((string)$this->module->post_deploy_hook, 'post');
@@ -427,6 +452,62 @@ class SiteSyncDeploy extends Wire {
     }
 
     /**
+     * Load the set of file paths SiteSync currently considers "under its
+     * own management" — i.e. paths that an earlier deploy actively wrote.
+     *
+     * Returned as an associative array (path => true) for O(1) lookups.
+     * Missing or unreadable file → empty set: SiteSync starts with a clean
+     * slate, treats every existing /site/ file as user-installed, and only
+     * begins tracking once a deploy actually writes something.
+     */
+    protected function loadManagedFiles(): array {
+        $path = $this->cacheDir() . self::MANAGED_FILES;
+        if (!is_file($path)) return [];
+        $raw = @file_get_contents($path);
+        if ($raw === false || $raw === '') return [];
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) return [];
+        $set = [];
+        foreach ($decoded as $entry) {
+            if (is_string($entry) && $entry !== '') $set[$entry] = true;
+        }
+        return $set;
+    }
+
+    /**
+     * Persist the new managed-files set after a successful deploy.
+     *
+     * New set = (previous_managed ∩ remoteFiles) ∪ paths(toUpdate). Paths
+     * that the deploy just deleted naturally drop out (they were managed
+     * before, but no longer present in remoteFiles or on disk). Paths that
+     * exist locally and in the remote with identical SHA but were never
+     * written by SiteSync stay unmanaged.
+     */
+    protected function saveManagedFiles(array $previousManaged, array $remoteFiles, array $toUpdate): void {
+        $newSet = [];
+        foreach ($previousManaged as $path => $_v) {
+            if (isset($remoteFiles[$path])) $newSet[$path] = true;
+        }
+        foreach ($toUpdate as $path => $_sha) {
+            $newSet[$path] = true;
+        }
+        $paths = array_keys($newSet);
+        sort($paths); // deterministic order for diffability
+        $json = json_encode($paths, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+        $target = $this->cacheDir() . self::MANAGED_FILES;
+        $tmp    = $target . '.tmp';
+        if (@file_put_contents($tmp, $json) === false) {
+            // Don't abort the deploy on this — log and continue. The set
+            // simply lags one deploy behind on the next run, which at worst
+            // delays a deletion by a cycle.
+            $this->wire('log')->save('sitesync', 'Could not write managed-files.json (continuing): ' . $target);
+            return;
+        }
+        @rename($tmp, $target);
+    }
+
+    /**
      * Delete a list of tmp files (used on failure).
      */
     protected function cleanupTmps(array $tmpEntries): void {
@@ -573,7 +654,11 @@ class SiteSyncDeploy extends Wire {
         }
 
         $localFiles = $this->buildLocalFileMap($siteDir);
+        $managed    = $this->loadManagedFiles();
 
+        // Same diff rules as deploy() — only managed paths are eligible for
+        // deletion. Preview must mirror that so the file lists in the UI
+        // match the actual deploy's behaviour.
         $toUpdate = [];
         $toDelete = [];
         foreach ($remoteFiles as $path => $sha) {
@@ -581,7 +666,8 @@ class SiteSyncDeploy extends Wire {
                 $toUpdate[$path] = $sha;
             }
         }
-        foreach ($localFiles as $path => $sha) {
+        foreach ($localFiles as $path => $_sha) {
+            if (!isset($managed[$path])) continue;
             if (!isset($remoteFiles[$path])) $toDelete[] = $path;
         }
 

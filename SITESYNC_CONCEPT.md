@@ -157,35 +157,48 @@ backups/**
 
 ## Sync-Engine (`SiteSyncDeploy.php`)
 
+### Tracked Sync (kein reiner Mirror)
+
+SiteSync ist **kein** reiner Mirror, sondern führt ein per-Installation persistiertes Set „verwalteter Pfade" (`site/assets/cache/SiteSync/managed-files.json`). Eine Datei zählt als verwaltet, sobald SiteSync sie aktiv geschrieben hat (in einem `toUpdate`-Schritt) **und** sie noch im jeweils aktuellen Branch vorhanden ist.
+
+Konsequenzen für die Diff-Berechnung:
+
+- `toUpdate` ist unverändert: Branch-Dateien, die lokal fehlen oder einen abweichenden Blob-SHA haben.
+- `toDelete` umfasst nur Dateien, die (a) im verwalteten Set stehen, (b) lokal vorhanden sind und (c) nicht (mehr) im Branch sind. Dateien, die SiteSync nie selbst geschrieben hat — manuell vom Anwender angelegte Templates, durch den PW-Modul-Installer angelegte Module-Dateien, von Drittmodulen erzeugte Helfer — bleiben unangetastet.
+- Nach jedem erfolgreichen Deploy wird das Set neu geschrieben als „bisher verwaltete Pfade, die noch im Branch sind, plus neu geschriebene Pfade". Aus dem Branch entfernte Pfade fallen damit ebenfalls aus dem Set.
+
+Migrations-Verhalten: Bei der Einführung des Tracking-Sets existiert noch keine `managed-files.json`. Das Set startet leer (Clean Slate). Beim ersten Deploy nach Inkrafttreten löscht SiteSync deshalb nichts; alles vorher Vorhandene gilt als unverwaltet und bleibt bestehen. Erst Dateien, die SiteSync ab diesem Punkt aktiv schreibt, kommen in seine Verwaltung.
+
 ### Atomic-Deploy-Algorithmus
 
 ```
 1. Lock erwerben (file lock auf /site/assets/cache/SiteSync/.lock)
    → wenn vergeben: exit "deploy in progress"
 2. Branch-Info + Tree-API → remote file map (path → blob SHA)
-3. Path-Filter anwenden (allowlist + denylist)
-4. Local file map bauen (gleicher SHA-Algo wie GitSync)
-5. Diff bestimmen: toUpdate, toDelete
+3. Path-Filter anwenden (allowlist + denylist + hardcoded protected)
+4. Local file map bauen (gleicher SHA-Algo wie GitHub)
+5. Diff bestimmen: toUpdate = remote-vs-local, toDelete = managed ∩ local − remote
 6. Optional Snapshot: tar.gz von /site/templates/, /site/modules/, /site/classes/
 7. Pre-Deploy-Hook ausführen (falls konfiguriert)
 8. Atomic write:
    a) Geänderte Dateien zuerst nach /site/<path>.sitesync-tmp schreiben
    b) Wenn alle ok: rename() jedes tmp → endgültig (ist atomic auf POSIX)
    c) Bei Fehler: alle .sitesync-tmp löschen, abort
-9. Löschungen ausführen (nur was in allowlist UND nicht in denylist)
+9. Löschungen ausführen (nur Pfade aus toDelete; allowlist/denylist greifen schon vorher)
 10. Empty dirs aufräumen
 11. PW caches: $modules->refresh(), $cache->maintenance()
 12. Post-Deploy-Hook ausführen
 13. Switch-Historie aktualisieren (vorheriger Branch+Commit als rollback-target)
 14. active_branch + last_commit_sha persistieren
-15. Lock freigeben
+15. managed-files.json schreiben: (previous_managed ∩ remoteFiles) ∪ paths(toUpdate)
+16. Lock freigeben
 ```
 
-### Differenzialer Sync (übernommen aus GitSync)
+### Differenzialer Sync
 Eigene Sync-Engine in `SiteSyncDeploy::deploy()`:
 - Operiert auf `/site/`.
 - Pfad-Filter VOR dem Diff anwenden – nicht erlaubte Pfade landen weder in toUpdate noch in toDelete.
-- Löschungen nur innerhalb der Allowlist (nie außerhalb des Sync-Scope).
+- Löschungen nur Dateien, die SiteSync früher selbst geschrieben hat (managed-files.json) UND nicht mehr im Branch sind. Unverwaltete lokale Dateien (manuell installierte Module, eigene Templates, von Drittmodulen erzeugte Dateien) bleiben unangetastet.
 - Hardcoded geschützte Pfade (`templates/admin.php`, `config.php`, `config-dev.php`, `.htaccess`, `install.php`, sowie `modules/SiteSync/`) sind immer ausgeschlossen, unabhängig von der User-Konfig.
 - Plausibilitätsprüfung (`guardDestructiveDeploy`): bricht ab, wenn ein Deploy 0 Updates aber ≥5 Löschungen ergibt oder mehr als 50 % der lokalen Dateien gelöscht würden — beides starke Indikatoren für eine Fehlkonfiguration.
 
