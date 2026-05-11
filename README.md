@@ -4,6 +4,21 @@ Branch-based deployment for ProcessWire installations via GitHub. Standalone com
 
 SiteSync maps one ProcessWire installation to one GitHub repository (1:1). The admin lists every branch in that repository, a single click switches `/site/` atomically to the selected branch, a snapshot of the pre-deploy state is taken before any change, and rollback or restore is one click away. Pushes can be auto-deployed via webhook, with safety guards against silently overwriting local edits.
 
+## Purpose
+
+SiteSync fits a specific shape of ProcessWire deployment: a single live installation that should track a git branch, with safety guarantees that match the realities of solo and small-team work – hotfixes typed straight into the production filesystem, manually installed third-party modules, no separate CI/CD stack.
+
+Typical use cases:
+
+- **Solo developer or small agency** running one PW installation per project, deploying via `git push` instead of FTP/rsync, with no CI runner or build step.
+- **Branch-switchable staging** – one PW installation that flips between `live-stable`, `staging`, and feature branches with one click, instead of maintaining two sites and a DB-sync workflow.
+- **Mixed-source `/site/`** – the operator hand-installs PW modules through the admin and only part of `/site/` is git-managed. Tracked sync ensures the deploy never deletes files it didn't write.
+- **Server-side hotfixes that need to survive** – when somebody patches a template directly on the server before pushing, conflict hold-back stops the next webhook from silently overwriting that change.
+- **Shared hosting without shell access** – no `git` binary, no Composer build step. Everything runs over the GitHub REST API from PHP.
+- **One-click rollback for non-developers** – the live site can be returned to any prior commit through the admin UI, no git knowledge required on the operator's side.
+
+When SiteSync is *not* the right fit: deployments that need DB schema changes coordinated atomically with code (combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) in the post-deploy hook), n:n module-to-repo workflows (use [GitSync](https://github.com/frameless-at/gitsync)), or setups where multiple PW installations should mirror the same repository (SiteSync is strictly 1:1).
+
 ## Features
 
 - **Atomic branch switching** with file-level diff – only changed blobs travel.
