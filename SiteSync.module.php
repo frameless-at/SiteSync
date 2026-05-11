@@ -12,7 +12,6 @@ require_once __DIR__ . '/SiteSyncDeploy.php';
  * Deploy = atomic switch of /site/ to the chosen branch.
  *
  * @property string $github_token
- * @property int    $use_gitsync_token
  * @property string $repo_url
  * @property string $active_branch
  * @property string $last_commit_sha
@@ -63,29 +62,9 @@ class SiteSync extends Process {
 
     protected function getGitHub(): SiteSyncGitHub {
         if ($this->github === null) {
-            $this->github = new SiteSyncGitHub($this->resolveGitHubToken());
+            $this->github = new SiteSyncGitHub((string)$this->github_token);
         }
         return $this->github;
-    }
-
-    /**
-     * Resolve the GitHub token to use for API calls.
-     *
-     * Own token wins. If empty and use_gitsync_token is enabled and the GitSync
-     * sister module is installed, fall back to its github_token. Returns '' if
-     * neither is available — the client then runs unauthenticated (60 req/h).
-     */
-    public function resolveGitHubToken(): string {
-        $own = (string)$this->github_token;
-        if ($own !== '') return $own;
-
-        if (!$this->use_gitsync_token) return '';
-
-        $modules = $this->wire('modules');
-        if (!$modules->isInstalled('GitSync')) return '';
-
-        $cfg = $modules->getConfig('GitSync');
-        return isset($cfg['github_token']) ? (string)$cfg['github_token'] : '';
     }
 
     /**
@@ -318,9 +297,8 @@ class SiteSync extends Process {
     public function ___execute(): string {
         $modules = $this->wire('modules');
 
-        // Token warning – considers the optional GitSync-token fallback.
-        $token = $this->resolveGitHubToken();
-        if ($token === '') {
+        // Token warning
+        if (empty($this->github_token)) {
             $this->warning(
                 $this->_('No GitHub token configured.') . ' ' .
                 $this->_('Only public repositories will work, with a limit of 60 API requests per hour.') . ' ' .
@@ -329,10 +307,6 @@ class SiteSync extends Process {
                     $this->_('Configure token')
                 ),
                 Notice::allowMarkup
-            );
-        } elseif (empty($this->github_token) && $this->use_gitsync_token) {
-            $this->message(
-                $this->_('Using GitHub token from GitSync module (fallback).')
             );
         }
 
