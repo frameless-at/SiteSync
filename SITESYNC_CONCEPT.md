@@ -324,8 +324,63 @@ Tabelle mit allen Branches, Spalten:
 - [ ] Rate-Limit-Anzeige.
 - [ ] README, Screenshots.
 
-### Phase 5 – Deferred UX
-- [ ] Token-Feld bei aktiver `use_gitsync_token`-Checkbox UND gefülltem `github_token` per zuverlässigem Mechanismus ausblenden (PW-`showIf` wertet Password-Inputs auf Initial-Render nicht zuverlässig aus; Lösung wahrscheinlich ein eigenes JS-Snippet, das auf Input-Events des Passwortfeldes lauscht und die Checkbox-Sichtbarkeit per `pwInit`/`Inputfields.toggleField` direkt steuert).
+### Phase 5 – Resilience & Polish
+
+Aus dem Fallstrick-Review identifizierte Punkte mittlerer Priorität — kein akuter Bug, aber Verbesserungen, die das Modul in Randfällen sauberer verhalten lassen.
+
+**B. SHA-Pinning beim Confirm-Switch**
+
+Aktuell ruft `previewDeploy()` das Branch-HEAD ab, der User klickt „Confirm", `deploy()` fragt das HEAD nochmal ab. Falls zwischen beiden Aufrufen ein neuer Commit gepusht wurde, deployt SiteSync eine andere Version als die in der Vorschau gezeigte. Risiko ist klein, aber nicht null — bei zwei parallel arbeitenden Branches mit häufigen Pushes denkbar.
+
+- Vorschau-POST sendet den `preview_sha` als hidden Field mit.
+- `___executeSwitch` liest ihn aus und gibt ihn als dritten Parameter an `deploy($branch, 'manual', $previewSha)` weiter (die Methode kann das schon für Rollbacks).
+- Falls der HEAD inzwischen weitergewandert ist, deployt SiteSync den committeten Vorschau-Stand exakt. Nachfolgende Webhook-Push-Events ziehen die neuen Änderungen separat nach.
+
+**C. Lokale Symlinks erkennen und überspringen**
+
+Wer in `/site/modules/` einen Symlink auf ein extern gepflegtes Modul legt (z. B. für gemeinsam genutzte Bibliotheken), verliert ihn aktuell, sobald `rename()` über ihn schreibt.
+
+- `buildLocalFileMap` prüft pro Eintrag `is_link($fullPath)`. Symlinks werden übersprungen — sie tauchen weder in `localFiles` noch in `toUpdate`/`toDelete` auf.
+- Effekt: SiteSync behandelt Symlinks als unmanaged und lässt sie in Ruhe.
+- Sonderfall: ist im Branch ein Pfad mit gleichem Namen wie der lokale Symlink, taucht er in `toUpdate` auf. Beim atomaren Write würde der Symlink durch eine reale Datei ersetzt. Optionale Ergänzung: vor dem `rename()` zusätzlich `is_link($finalPath)` prüfen und mit klarer Fehlermeldung aborten („refusing to overwrite a symlink with a regular file"), damit der Operator entscheiden kann.
+
+**D. Symlinks im Repository-Tree**
+
+GitHub-Tree-Einträge mit `mode=120000` sind Symlinks; der Blob-Inhalt ist der Ziel-Pfad. SiteSync schreibt diesen aktuell als normale Datei.
+
+- `SiteSyncGitHub::getTree` und `getTreeByCommit` liefern bereits den `mode` mit (Erweiterung des Mapping in beiden Methoden nötig).
+- `SiteSyncDeploy` skipped Einträge mit `mode 120000` aus `remoteFiles` und loggt das. Erste Iteration: skip + log; zweite Iteration (optional): tatsächlich `symlink($target, $finalPath)` schreiben.
+
+**F. `managedFiles` nach Snapshot-Restore rekonstruieren**
+
+`restoreSnapshot()` setzt Dateien zurück auf den Pre-Deploy-Stand, lässt aber `managed-files.json` unverändert (= reflektiert den abgelösten Post-Deploy-Stand). Folge: nächste Vorschau meldet sämtliche restaurierten Dateien als „Local changes at risk", obwohl der User absichtlich zurückgespult hat.
+
+- Während des Tar-Extracts wird ein neues `managed-Set` aufgebaut: pro extrahierter Datei wird der SHA des Snapshot-Inhalts berechnet und unter dem relativen Pfad eingetragen.
+- Nach erfolgreichem Restore wird `managed-files.json` mit diesem Set überschrieben.
+- Effekt: die Vorschau zeigt nach Restore wieder klare Zustände — kein False-Positive-Konflikt.
+
+**G. Klare GitHub-Auth-Fehlermeldung**
+
+GitHub-API liefert `401 Unauthorized` bei abgelaufenem oder widerrufenem Token. Aktuell sieht der Operator nur „Switch failed: <unparsing API error>".
+
+- `SiteSyncGitHub::apiRequest` erkennt HTTP-Status 401 und 403 explizit.
+- Wirft `SiteSyncException` mit klarer Botschaft: „GitHub authentication failed (HTTP 401). The configured Personal Access Token is invalid, expired, or lacks the required scope. Update the token in Setup → SiteSync → Settings."
+- Optional: 403 mit Body „rate limit" unterscheidet zwischen „Token-Scope ungenügend" und „Rate-Limit erreicht" und gibt jeweils passende Anweisungen.
+
+**Deferred UX**
+
+- Token-Feld bei aktiver `use_gitsync_token`-Checkbox UND gefülltem `github_token` per zuverlässigem Mechanismus ausblenden. PW-`showIf` wertet Password-Inputs auf Initial-Render nicht zuverlässig aus; Lösung wahrscheinlich ein eigenes JS-Snippet, das auf Input-Events des Passwortfeldes lauscht und die Checkbox-Sichtbarkeit per `pwInit`/`Inputfields.toggleField` direkt steuert.
+
+**Abgegrenzt (nicht in dieser Phase)**
+
+- **E.** Datei-Encoding/Zeilenende-Drift erzeugt False-Positive-Konflikte. Nicht zuverlässig technisch lösbar; gehört in eine README-Notiz zu User-Disziplin.
+- **H.** `repo_url`-Wechsel führt zu Massen-Deletes. `guardDestructiveDeploy` fängt das ab; zusätzliche UX-Warnung wäre Komfort, kein Korrektheitsproblem.
+- **J.** Riesendateien (>50 MB) sprengen PHP-Memory. Stream-basierte Verarbeitung wäre größerer Umbau und betrifft Edge-Cases.
+- **L.** Branch-Protection-Hinweis im Admin. Konzeptionell Vorbedingung des Anwenders, nicht Aufgabe von SiteSync.
+
+**Aufwand**
+
+Geschätzt 1–2 Tage gesamt. B und G sind je ~1 Stunde, F ~2 Stunden, C und D je ~3 Stunden inkl. Tests. Der Deferred-UX-Punkt hängt davon ab, wie aufwändig man das JS-Snippet schreibt.
 
 ---
 
