@@ -296,6 +296,11 @@ class SiteSync extends Process {
 
             $result = $deployer->deploy($branch, 'webhook');
 
+            // Successful webhook delivery also resolves any prior hold-back
+            // banner: the operator must have pushed their local change (or
+            // accepted losing it) for this commit to be conflict-free now.
+            $this->clearHeldBackWebhook();
+
             // First successful webhook delivery flips the bolt badge on.
             if (empty($this->webhook_active)) {
                 $this->wire('modules')->saveConfig($this, 'webhook_active', 1);

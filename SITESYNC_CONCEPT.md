@@ -180,7 +180,9 @@ Migrations-Verhalten: Bei der Einführung des Tracking-Sets existiert noch keine
 4. Local file map bauen (gleicher SHA-Algo wie GitHub)
 5. Diff bestimmen: toUpdate = remote-vs-local, toDelete = managed ∩ local − remote
 6. Optional Snapshot: tar.gz von /site/templates/, /site/modules/, /site/classes/
-7. Pre-Deploy-Hook ausführen (falls konfiguriert)
+7. Pre-Deploy-Hook ausführen (falls konfiguriert).
+   Bricht der Hook ab (Datei nicht gefunden, Path-Traversal, Exception im Code), wird der Deploy
+   sofort abgebrochen, BEVOR irgendetwas mutiert wurde. Snapshot bleibt liegen (Recovery-Schutz).
 8. Atomic write:
    a) Geänderte Dateien zuerst nach /site/<path>.sitesync-tmp schreiben
    b) Wenn alle ok: rename() jedes tmp → endgültig (ist atomic auf POSIX)
@@ -188,7 +190,10 @@ Migrations-Verhalten: Bei der Einführung des Tracking-Sets existiert noch keine
 9. Löschungen ausführen (nur Pfade aus toDelete; allowlist/denylist greifen schon vorher)
 10. Empty dirs aufräumen
 11. PW caches: $modules->refresh(), $cache->maintenance()
-12. Post-Deploy-Hook ausführen
+12. Post-Deploy-Hook ausführen (falls konfiguriert).
+    Anders als der Pre-Hook bricht ein Post-Hook-Fehler den Deploy NICHT ab — alle Mutationen sind
+    bereits erfolgreich erfolgt. Der Fehler wird in `sitesync.txt` protokolliert; der Switch gilt
+    als erfolgreich.
 13. Switch-Historie aktualisieren (vorheriger Branch+Commit als rollback-target)
 14. active_branch + last_commit_sha persistieren
 15. managed-files.json schreiben: (previous_managed ∩ remoteFiles) ∪ paths(toUpdate)
@@ -200,7 +205,10 @@ Eigene Sync-Engine in `SiteSyncDeploy::deploy()`:
 - Operiert auf `/site/`.
 - Pfad-Filter VOR dem Diff anwenden – nicht erlaubte Pfade landen weder in toUpdate noch in toDelete.
 - Löschungen nur Dateien, die SiteSync früher selbst geschrieben hat (managed-files.json) UND nicht mehr im Branch sind. Unverwaltete lokale Dateien (manuell installierte Module, eigene Templates, von Drittmodulen erzeugte Dateien) bleiben unangetastet.
-- Hardcoded geschützte Pfade (`templates/admin.php`, `config.php`, `config-dev.php`, `.htaccess`, `install.php`, sowie `modules/SiteSync/`) sind immer ausgeschlossen, unabhängig von der User-Konfig.
+- Hardcoded geschützte Pfade sind immer ausgeschlossen, unabhängig von der User-Konfig. Aktuell:
+  - PW-Bootstrap (`templates/admin.php`, `config.php`, `config-dev.php`, `.htaccess`, `install.php`).
+  - Secret-tragende Dateien (`.env`, `.htpasswd`, sowie alles mit Dateinamens-Präfix `.env.` → `.env.local`, `.env.production`, …).
+  - SiteSync selbst (`modules/SiteSync/`).
 - Plausibilitätsprüfung (`guardDestructiveDeploy`): bricht ab, wenn ein Deploy 0 Updates aber ≥5 Löschungen ergibt oder mehr als 50 % der lokalen Dateien gelöscht würden — beides starke Indikatoren für eine Fehlkonfiguration.
 
 ### Rollback
@@ -224,7 +232,7 @@ Vor jedem Auto-Deploy aus dem Webhook führt der Handler einen `previewDeploy()`
 - Log-Eintrag „Held back …: N tracked file(s) modified locally".
 - Persistierter Konflikt-State in `webhook_held_back` (Zeitstempel, Branch, Commit-SHA, Pfade).
 - Im Admin: roter Hinweisbalken oben auf der Hauptseite mit Commit-Bezug, Branch-Name, betroffenen Pfaden (im aufklappbaren Tree) und Handlungsanweisung „Push your local changes to the branch, then click Sync now".
-- Der nächste erfolgreiche manuelle Deploy (Switch / Sync now) räumt `webhook_held_back` automatisch auf.
+- `webhook_held_back` wird automatisch geleert, sobald entweder (a) ein manueller Deploy erfolgreich durchläuft oder (b) ein nachfolgender Webhook-Push den Konflikt-Check passiert und die Mutation erfolgreich ausführt — typischer Fall: der User pusht die lokale Änderung, GitHub liefert den nächsten Webhook, dieser läuft sauber.
 
 Damit kann ein direkt auf dem Server angewandter Hotfix nicht unbemerkt durch einen späteren Push aus dem Repository überschrieben werden.
 

@@ -33,8 +33,12 @@ class SiteSyncDeploy extends Wire {
 
     /**
      * Files that are NEVER touched by the deploy, regardless of user config.
-     * These are PW-bootstrap paths whose deletion would lock the user out of
-     * the admin (and therefore out of the recovery UI).
+     *
+     * Two categories live here:
+     *   1) PW-bootstrap paths whose deletion would lock the user out of the
+     *      admin (and therefore out of the recovery UI).
+     *   2) Secret-bearing files that must never be checked in and must not
+     *      be overwritten/removed by a deploy (.env, .htpasswd).
      */
     const HARDCODED_PROTECTED = [
         'templates/admin.php',
@@ -42,6 +46,17 @@ class SiteSyncDeploy extends Wire {
         'config-dev.php',
         '.htaccess',
         'install.php',
+        '.env',
+        '.htpasswd',
+    ];
+
+    /**
+     * Filename prefixes that are NEVER touched. Same intent as
+     * HARDCODED_PROTECTED but covers families of files that share a prefix
+     * (".env" plus ".env.local", ".env.production", etc.).
+     */
+    const HARDCODED_PROTECTED_FILE_PREFIXES = [
+        '.env.',
     ];
 
     /**
@@ -304,7 +319,15 @@ class SiteSyncDeploy extends Wire {
             $this->saveManagedFiles($managed, $remoteFiles, $toUpdate);
 
             // ── 14. Post-deploy hook ──────────────────────────────────────
-            $this->runHook((string)$this->module->post_deploy_hook, 'post');
+            // All mutations are done; if the hook fails we still consider
+            // the deploy successful and only log the hook problem. The
+            // pre-deploy hook above is the opposite: its failure propagates
+            // out of deploy() and aborts before any mutation runs.
+            try {
+                $this->runHook((string)$this->module->post_deploy_hook, 'post');
+            } catch (\Throwable $hookErr) {
+                $log->save('sitesync', '[hook:post] FAILED (deploy itself succeeded): ' . $hookErr->getMessage());
+            }
 
             $log->save('sitesync', sprintf(
                 '[%s] Deployed "%s" (commit %s) – %d updated, %d deleted, snapshot=%s',
@@ -900,6 +923,10 @@ class SiteSyncDeploy extends Wire {
         foreach (self::HARDCODED_PROTECTED_PREFIXES as $prefix) {
             if (strpos($path, $prefix) === 0) return false;
         }
+        $basename = basename($path);
+        foreach (self::HARDCODED_PROTECTED_FILE_PREFIXES as $prefix) {
+            if (strpos($basename, $prefix) === 0) return false;
+        }
         if ($this->matchesAny($path, $this->denylist)) return false;
         if (empty($this->allowlist)) return true; // empty allowlist = allow everything (besides denylist)
         return $this->matchesAny($path, $this->allowlist);
@@ -1035,6 +1062,20 @@ class SiteSyncDeploy extends Wire {
     // Hooks (pre/post deploy)
     // =========================================================================
 
+    /**
+     * Run a configured pre/post-deploy hook. Empty config = no-op.
+     *
+     * Errors propagate to the caller as SiteSyncException. Behaviour
+     * difference vs. earlier:
+     *  - missing file / path-traversal now throw instead of being logged
+     *    and silently ignored. A configured hook that cannot run is a
+     *    misconfiguration the operator needs to see.
+     *  - exceptions thrown from inside the hook script also propagate. The
+     *    caller (deploy) decides whether that should abort the deploy
+     *    (pre-hook → yes, the mutation must not run if its preparation
+     *    failed) or only be logged (post-hook → no, the deploy itself has
+     *    already succeeded).
+     */
     protected function runHook(string $hookPath, string $label): void {
         if (empty($hookPath)) return;
 
@@ -1042,20 +1083,14 @@ class SiteSyncDeploy extends Wire {
         $abs = $siteDir . ltrim($hookPath, '/');
 
         if (strpos(realpath(dirname($abs)) ?: '', realpath($siteDir) ?: '') !== 0) {
-            $this->wire('log')->save('sitesync', "[hook:{$label}] Path traversal blocked: {$hookPath}");
-            return;
+            throw new SiteSyncException("[hook:{$label}] Path traversal blocked: {$hookPath}");
         }
         if (!is_file($abs)) {
-            $this->wire('log')->save('sitesync', "[hook:{$label}] Hook file not found: {$hookPath}");
-            return;
+            throw new SiteSyncException("[hook:{$label}] Hook file not found: {$hookPath}");
         }
 
-        try {
-            (function() use ($abs) { include $abs; })();
-            $this->wire('log')->save('sitesync', "[hook:{$label}] Executed: {$hookPath}");
-        } catch (\Throwable $e) {
-            $this->wire('log')->save('sitesync', "[hook:{$label}] FAILED: " . $e->getMessage());
-        }
+        (function() use ($abs) { include $abs; })();
+        $this->wire('log')->save('sitesync', "[hook:{$label}] Executed: {$hookPath}");
     }
 
     // =========================================================================
