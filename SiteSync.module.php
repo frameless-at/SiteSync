@@ -981,29 +981,42 @@ class SiteSync extends Process {
 
     /**
      * Render a list of /site/-relative paths as a recursively collapsible
-     * directory tree. At every level the renderer splits the input into
-     * "direct files in this directory" and "sub-directory buckets". A
-     * sub-directory whose bucket contains less than $threshold files is
-     * inlined as flat path rows; a sub-directory at or above the
-     * threshold becomes a <details> block whose body is the result of a
-     * recursive call. Native browser <details> handles the expand/collapse
-     * with no JS and no AJAX – the full tree is in the rendered HTML, so
-     * ctrl-F also matches inside closed branches.
+     * directory tree. Each level shows only the basename of the entries
+     * at that depth — sub-directories as a "<name> (N files)" summary
+     * inside a <details>, direct files as plain rows. Hierarchy is
+     * conveyed by indentation (1.5em per level) instead of repeating
+     * the full path in every line.
+     *
+     * Example (preserved column with two preserved modules):
+     *
+     *   ▶ modules (953 files)
+     *       ▶ GitSync (4 files)
+     *       ▶ StripePaymentLinks (949 files)
+     *           README.md
+     *           StripePaymentLinks.module.php
+     *           StripePaymentLinksConfig.php
+     *           ▶ includes (5 files)
+     *           …
+     *
+     * Native browser <details> handles the expand/collapse with no JS.
+     * The full path information is reconstructable from the nesting if
+     * a user needs it for copy-paste; ctrl-F still matches against the
+     * rendered names because the entire tree is in the DOM.
      *
      * Returns "–" for an empty list. Output is HTML-escaped.
      */
-    protected function renderCompactedPaths(array $paths, string $prefix = '', int $threshold = 10): string {
+    protected function renderCompactedPaths(array $paths, string $prefix = ''): string {
         if (empty($paths)) return '–';
         $sanitizer = $this->wire('sanitizer');
 
         $prefixLen = strlen($prefix);
-        $files = [];   // paths whose relative form has no further '/'
-        $subdirs = []; // sub-name => list of paths under it
+        $files = [];   // basenames of direct files at this level
+        $subdirs = []; // sub-name => list of full paths under it
         foreach ($paths as $p) {
             $rel = $prefixLen === 0 ? $p : substr($p, $prefixLen);
             $slashPos = strpos($rel, '/');
             if ($slashPos === false) {
-                $files[] = $p;
+                $files[] = $rel;
             } else {
                 $sub = substr($rel, 0, $slashPos);
                 $subdirs[$sub][] = $p;
@@ -1012,34 +1025,21 @@ class SiteSync extends Process {
         sort($files);
         ksort($subdirs);
 
-        // Sub-directories below the threshold get inlined as flat lines
-        // instead of an almost-empty <details>; sub-directories at or
-        // above the threshold become an own collapsible block.
-        $flat = $files;
-        $detailsBlocks = '';
-        foreach ($subdirs as $subname => $subpaths) {
-            if (count($subpaths) < $threshold) {
-                sort($subpaths);
-                foreach ($subpaths as $sp) $flat[] = $sp;
-                continue;
-            }
-            $fullSubDir = $prefix . $subname . '/';
-            $label = sprintf('%s  (%d files)', $fullSubDir, count($subpaths));
-            $detailsBlocks .= '<details style="margin:.25em 0">'
-                           . '<summary style="cursor:pointer">' . $sanitizer->entities($label) . '</summary>'
-                           . '<div style="margin-left:1.5em">'
-                           . $this->renderCompactedPaths($subpaths, $fullSubDir, $threshold)
-                           . '</div></details>';
-        }
-        sort($flat);
-
         $out = '';
-        if (!empty($flat)) {
+        if (!empty($files)) {
             $out .= '<pre style="margin:0;background:transparent;font-size:inherit">'
-                  . $sanitizer->entities(implode("\n", $flat))
+                  . $sanitizer->entities(implode("\n", $files))
                   . '</pre>';
         }
-        $out .= $detailsBlocks;
+        foreach ($subdirs as $subname => $subpaths) {
+            $count = count($subpaths);
+            $label = sprintf('%s (%d %s)', $subname, $count, $count === 1 ? 'file' : 'files');
+            $out .= '<details style="margin:.25em 0">'
+                  . '<summary style="cursor:pointer">' . $sanitizer->entities($label) . '</summary>'
+                  . '<div style="margin-left:1.5em">'
+                  . $this->renderCompactedPaths($subpaths, $prefix . $subname . '/')
+                  . '</div></details>';
+        }
         return $out;
     }
 
