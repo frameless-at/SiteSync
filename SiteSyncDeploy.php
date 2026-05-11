@@ -675,6 +675,19 @@ class SiteSyncDeploy extends Wire {
         $deleteCount = count($toDelete);
         $localCount  = count($localFiles);
 
+        // Files SiteSync deliberately leaves alone: local + path-filter
+        // accepts them, but neither managed (= never written by SiteSync)
+        // nor present in the remote branch. The Mirror-mode would delete
+        // these; tracked-sync preserves them. Surface them in the preview
+        // so the user can see what survives the deploy.
+        $protected = [];
+        foreach ($localFiles as $path => $_sha) {
+            if (isset($managed[$path])) continue;
+            if (isset($remoteFiles[$path])) continue;
+            $protected[] = $path;
+        }
+        sort($protected);
+
         // Mirror the same predicates the runtime guard enforces, but report
         // them as a "blocked" reason instead of throwing.
         $blocked = null;
@@ -691,17 +704,19 @@ class SiteSyncDeploy extends Wire {
         }
 
         return [
-            'sha'          => $resolvedSha,
-            'short_sha'    => substr($resolvedSha, 0, 7),
-            'subpath'      => $subpath,
-            'remote_count' => count($remoteFiles),
-            'local_count'  => $localCount,
-            'updates'      => array_keys($toUpdate),
-            'deletes'      => $toDelete,
-            'update_count' => $updateCount,
-            'delete_count' => $deleteCount,
-            'up_to_date'   => $updateCount === 0 && $deleteCount === 0,
-            'blocked'      => $blocked,
+            'sha'             => $resolvedSha,
+            'short_sha'       => substr($resolvedSha, 0, 7),
+            'subpath'         => $subpath,
+            'remote_count'    => count($remoteFiles),
+            'local_count'     => $localCount,
+            'updates'         => array_keys($toUpdate),
+            'deletes'         => $toDelete,
+            'protected'       => $protected,
+            'update_count'    => $updateCount,
+            'delete_count'    => $deleteCount,
+            'protected_count' => count($protected),
+            'up_to_date'      => $updateCount === 0 && $deleteCount === 0,
+            'blocked'         => $blocked,
         ];
     }
 

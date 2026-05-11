@@ -794,13 +794,26 @@ class SiteSync extends Process {
                   . '</div>';
         }
 
-        // Summary block
+        // Summary block. "Files preserved" makes the tracked-sync behaviour
+        // visible: local files inside the path-filter scope that SiteSync
+        // has never written and that don't appear in the branch — typical
+        // case is a module the operator installed by hand. The deploy
+        // leaves them alone.
+        $preservedCount = $preview['protected_count'];
+        $preservedLabel = '<strong>' . $preservedCount . '</strong>';
+        if ($preservedCount > 0) {
+            $preservedLabel .= ' <span class="uk-text-small uk-text-muted">'
+                . $this->_('(local files SiteSync does not own — kept untouched)')
+                . '</span>';
+        }
+
         $rows = [
-            $this->_('Target commit')  => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
+            $this->_('Target commit')      => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
             $this->_('Repository subpath') => $preview['subpath'] !== '' ? '<code>' . $sanitizer->entities($preview['subpath']) . '</code>' : '<span class="uk-text-muted">' . $this->_('(repository root)') . '</span>',
-            $this->_('Files to update') => '<strong>' . $preview['update_count'] . '</strong>',
-            $this->_('Files to delete') => '<strong>' . $preview['delete_count'] . '</strong>',
-            $this->_('Snapshot')        => !empty($this->enable_snapshots)
+            $this->_('Files to update')    => '<strong>' . $preview['update_count'] . '</strong>',
+            $this->_('Files to delete')    => '<strong>' . $preview['delete_count'] . '</strong>',
+            $this->_('Files preserved')    => $preservedLabel,
+            $this->_('Snapshot')           => !empty($this->enable_snapshots)
                 ? '<i class="fa fa-archive"></i> ' . $this->_('a tar.gz snapshot will be created before mutation')
                 : '<span class="uk-text-muted">' . $this->_('(disabled in module settings)') . '</span>',
         ];
@@ -827,14 +840,20 @@ class SiteSync extends Process {
                   . '</div>';
         }
 
-        // Optional change lists (collapsed)
-        if (!empty($preview['updates']) || !empty($preview['deletes'])) {
+        // Optional change lists (collapsed). Three columns: what changes,
+        // what disappears, and what stays — so the user can audit each
+        // category before confirming. The "preserved" column is the
+        // tracked-sync safety net made explicit.
+        if (!empty($preview['updates']) || !empty($preview['deletes']) || !empty($preview['protected'])) {
+            $listStyle = 'max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em';
             $out .= '<details style="margin:1em 0"><summary>' . $this->_('Show file list') . '</summary>';
-            $out .= '<div style="display:grid;grid-template-columns:1fr 1fr;gap:1.5em;margin-top:1em">';
+            $out .= '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1.5em;margin-top:1em">';
             $out .= '<div><strong>' . $this->_('Updated') . ' (' . $preview['update_count'] . ')</strong>';
-            $out .= '<pre style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em">' . ($preview['update_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['updates']))) . '</pre></div>';
+            $out .= '<pre style="' . $listStyle . '">' . ($preview['update_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['updates']))) . '</pre></div>';
             $out .= '<div><strong>' . $this->_('Deleted') . ' (' . $preview['delete_count'] . ')</strong>';
-            $out .= '<pre style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em">' . ($preview['delete_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['deletes']))) . '</pre></div>';
+            $out .= '<pre style="' . $listStyle . '">' . ($preview['delete_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['deletes']))) . '</pre></div>';
+            $out .= '<div><strong>' . $this->_('Preserved') . ' (' . $preview['protected_count'] . ')</strong>';
+            $out .= '<pre style="' . $listStyle . '">' . ($preview['protected_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['protected']))) . '</pre></div>';
             $out .= '</div></details>';
         }
 
