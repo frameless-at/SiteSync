@@ -455,10 +455,16 @@ class SiteSyncDeploy extends Wire {
      * Load the set of file paths SiteSync currently considers "under its
      * own management" — i.e. paths that an earlier deploy actively wrote.
      *
-     * Returned as an associative array (path => true) for O(1) lookups.
-     * Missing or unreadable file → empty set: SiteSync starts with a clean
-     * slate, treats every existing /site/ file as user-installed, and only
-     * begins tracking once a deploy actually writes something.
+     * Returned as an associative array (path => sha) for O(1) lookups and
+     * for the conflict check in previewDeploy: a deploy can compare the
+     * stored SHA against the current local SHA and detect the case where
+     * someone edited a tracked file directly on the server without
+     * pushing the change back to git.
+     *
+     * Missing file → empty set: SiteSync starts with a clean slate.
+     * Legacy format (a JSON array of paths without SHAs) is read and
+     * silently upgraded on the next deploy; the SHA stays empty so the
+     * conflict check skips it instead of producing false positives.
      */
     protected function loadManagedFiles(): array {
         $path = $this->cacheDir() . self::MANAGED_FILES;
@@ -468,8 +474,14 @@ class SiteSyncDeploy extends Wire {
         $decoded = json_decode($raw, true);
         if (!is_array($decoded)) return [];
         $set = [];
-        foreach ($decoded as $entry) {
-            if (is_string($entry) && $entry !== '') $set[$entry] = true;
+        foreach ($decoded as $key => $value) {
+            if (is_string($key) && is_string($value)) {
+                // New format: {"path": "sha", ...}
+                if ($key !== '') $set[$key] = $value;
+            } elseif (is_int($key) && is_string($value) && $value !== '') {
+                // Legacy format: ["path1", "path2", ...]
+                $set[$value] = '';
+            }
         }
         return $set;
     }
@@ -482,18 +494,24 @@ class SiteSyncDeploy extends Wire {
      * before, but no longer present in remoteFiles or on disk). Paths that
      * exist locally and in the remote with identical SHA but were never
      * written by SiteSync stay unmanaged.
+     *
+     * For each kept / added path the SHA is the current remote SHA: that
+     * matches what is now on disk after the deploy. Subsequent preview
+     * runs use the stored SHA to tell apart "branch moved on while disk
+     * stayed where SiteSync left it" (normal update) from "disk drifted
+     * away from what SiteSync wrote last time" (local edit, possibly
+     * unpushed).
      */
     protected function saveManagedFiles(array $previousManaged, array $remoteFiles, array $toUpdate): void {
         $newSet = [];
-        foreach ($previousManaged as $path => $_v) {
-            if (isset($remoteFiles[$path])) $newSet[$path] = true;
+        foreach ($previousManaged as $path => $_sha) {
+            if (isset($remoteFiles[$path])) $newSet[$path] = $remoteFiles[$path];
         }
-        foreach ($toUpdate as $path => $_sha) {
-            $newSet[$path] = true;
+        foreach ($toUpdate as $path => $sha) {
+            $newSet[$path] = $sha;
         }
-        $paths = array_keys($newSet);
-        sort($paths); // deterministic order for diffability
-        $json = json_encode($paths, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        ksort($newSet);
+        $json = json_encode($newSet, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
 
         $target = $this->cacheDir() . self::MANAGED_FILES;
         $tmp    = $target . '.tmp';
@@ -688,6 +706,25 @@ class SiteSyncDeploy extends Wire {
         }
         sort($protected);
 
+        // Local-modification conflicts: paths that toUpdate would overwrite
+        // even though their local content is neither the branch SHA nor the
+        // SHA SiteSync wrote last time. Most common cause is a direct edit
+        // on the server (hotfix, manual tweak) that never made it back into
+        // git — the deploy WILL replace the local version. We surface it so
+        // the user can decide whether to abort and push the change first.
+        // Legacy managed entries without a stored SHA cannot be checked and
+        // are skipped (no false positives during the format migration).
+        $conflicts = [];
+        foreach ($toUpdate as $path => $_remoteSha) {
+            if (!isset($managed[$path])) continue;
+            $managedSha = $managed[$path];
+            if ($managedSha === '') continue;
+            $localSha = $localFiles[$path] ?? '';
+            if ($localSha === '' || $localSha === $managedSha) continue;
+            $conflicts[] = $path;
+        }
+        sort($conflicts);
+
         // Mirror the same predicates the runtime guard enforces, but report
         // them as a "blocked" reason instead of throwing.
         $blocked = null;
@@ -712,9 +749,11 @@ class SiteSyncDeploy extends Wire {
             'updates'         => array_keys($toUpdate),
             'deletes'         => $toDelete,
             'protected'       => $protected,
+            'conflicts'       => $conflicts,
             'update_count'    => $updateCount,
             'delete_count'    => $deleteCount,
             'protected_count' => count($protected),
+            'conflict_count'  => count($conflicts),
             'up_to_date'      => $updateCount === 0 && $deleteCount === 0,
             'blocked'         => $blocked,
         ];

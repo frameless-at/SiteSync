@@ -807,13 +807,26 @@ class SiteSync extends Process {
                 . '</span>';
         }
 
+        // Local-modification conflicts: tracked files that have drifted
+        // since the last deploy. Surface them in the summary with the
+        // same hint colour so they read as a warning at first glance.
+        $conflictCount = $preview['conflict_count'];
+        $conflictLabel = '<strong>' . $conflictCount . '</strong>';
+        if ($conflictCount > 0) {
+            $conflictLabel = '<strong style="color:#c00">' . $conflictCount . '</strong>'
+                . ' <span class="uk-text-small" style="color:#c00">'
+                . $this->_('(tracked files changed locally since last deploy — will be overwritten)')
+                . '</span>';
+        }
+
         $rows = [
-            $this->_('Target commit')      => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
-            $this->_('Repository subpath') => $preview['subpath'] !== '' ? '<code>' . $sanitizer->entities($preview['subpath']) . '</code>' : '<span class="uk-text-muted">' . $this->_('(repository root)') . '</span>',
-            $this->_('Files to update')    => '<strong>' . $preview['update_count'] . '</strong>',
-            $this->_('Files to delete')    => '<strong>' . $preview['delete_count'] . '</strong>',
-            $this->_('Files preserved')    => $preservedLabel,
-            $this->_('Snapshot')           => !empty($this->enable_snapshots)
+            $this->_('Target commit')         => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
+            $this->_('Repository subpath')    => $preview['subpath'] !== '' ? '<code>' . $sanitizer->entities($preview['subpath']) . '</code>' : '<span class="uk-text-muted">' . $this->_('(repository root)') . '</span>',
+            $this->_('Files to update')       => '<strong>' . $preview['update_count'] . '</strong>',
+            $this->_('Files to delete')       => '<strong>' . $preview['delete_count'] . '</strong>',
+            $this->_('Files preserved')       => $preservedLabel,
+            $this->_('Local changes at risk') => $conflictLabel,
+            $this->_('Snapshot')              => !empty($this->enable_snapshots)
                 ? '<i class="fa fa-archive"></i> ' . $this->_('a tar.gz snapshot will be created before mutation')
                 : '<span class="uk-text-muted">' . $this->_('(disabled in module settings)') . '</span>',
         ];
@@ -822,6 +835,23 @@ class SiteSync extends Process {
             $out .= '<dt style="font-weight:600;color:#555">' . $label . '</dt><dd style="margin:0">' . $value . '</dd>';
         }
         $out .= '</dl>';
+
+        // Inline warning panel with the actual paths so the user can react
+        // before clicking Confirm.
+        if ($conflictCount > 0) {
+            $out .= '<div class="uk-alert uk-alert-warning" style="margin:1em 0">';
+            $out .= '<strong><i class="fa fa-exclamation-triangle"></i> '
+                  . sprintf($this->_('%d tracked file(s) have local modifications.'), $conflictCount)
+                  . '</strong> '
+                  . $this->_('The deploy will overwrite the local versions with the branch state. '
+                           . 'If you want to keep these changes, push them to the branch first, then re-run the switch.');
+            $out .= '<details style="margin-top:.5em"><summary style="cursor:pointer">'
+                  . $this->_('Show affected files') . '</summary>';
+            $out .= '<div style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace;margin-top:.5em">'
+                  . $this->renderCompactedPaths($preview['conflicts'])
+                  . '</div></details>';
+            $out .= '</div>';
+        }
 
         // Blocked? Render explanation, no Confirm button.
         if ($preview['blocked'] !== null) {

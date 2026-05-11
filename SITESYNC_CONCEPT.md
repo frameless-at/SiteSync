@@ -159,15 +159,16 @@ backups/**
 
 ### Tracked Sync (kein reiner Mirror)
 
-SiteSync ist **kein** reiner Mirror, sondern führt ein per-Installation persistiertes Set „verwalteter Pfade" (`site/assets/cache/SiteSync/managed-files.json`). Eine Datei zählt als verwaltet, sobald SiteSync sie aktiv geschrieben hat (in einem `toUpdate`-Schritt) **und** sie noch im jeweils aktuellen Branch vorhanden ist.
+SiteSync ist **kein** reiner Mirror, sondern führt ein per-Installation persistiertes Set „verwalteter Pfade" (`site/assets/cache/SiteSync/managed-files.json`). Format: assoziatives Mapping `{"path": "blob-sha", ...}`. Eine Datei zählt als verwaltet, sobald SiteSync sie aktiv geschrieben hat (in einem `toUpdate`-Schritt) **und** sie noch im jeweils aktuellen Branch vorhanden ist. Der gespeicherte SHA ist der Blob-SHA, mit dem SiteSync die Datei zuletzt geschrieben hat.
 
 Konsequenzen für die Diff-Berechnung:
 
 - `toUpdate` ist unverändert: Branch-Dateien, die lokal fehlen oder einen abweichenden Blob-SHA haben.
 - `toDelete` umfasst nur Dateien, die (a) im verwalteten Set stehen, (b) lokal vorhanden sind und (c) nicht (mehr) im Branch sind. Dateien, die SiteSync nie selbst geschrieben hat — manuell vom Anwender angelegte Templates, durch den PW-Modul-Installer angelegte Module-Dateien, von Drittmodulen erzeugte Helfer — bleiben unangetastet.
-- Nach jedem erfolgreichen Deploy wird das Set neu geschrieben als „bisher verwaltete Pfade, die noch im Branch sind, plus neu geschriebene Pfade". Aus dem Branch entfernte Pfade fallen damit ebenfalls aus dem Set.
+- `conflicts` (nur in der Vorschau): Pfade in `toUpdate`, deren lokale SHA weder dem Branch-SHA noch dem im verwalteten Set gespeicherten SHA entspricht. Das signalisiert eine lokale Änderung an einer getrackten Datei, die der Deploy überschreiben würde — typischer Hotfix-Workflow, bei dem direkt auf dem Server editiert und nicht in den Branch gepusht wurde. Die Vorschau-Seite zeigt diese Pfade in einem gelben Warnpanel mit Aufforderung, die lokale Änderung erst zu pushen.
+- Nach jedem erfolgreichen Deploy wird das Set neu geschrieben als „bisher verwaltete Pfade, die noch im Branch sind, plus neu geschriebene Pfade", jeweils mit dem aktuellen Branch-SHA. Aus dem Branch entfernte Pfade fallen damit ebenfalls aus dem Set.
 
-Migrations-Verhalten: Bei der Einführung des Tracking-Sets existiert noch keine `managed-files.json`. Das Set startet leer (Clean Slate). Beim ersten Deploy nach Inkrafttreten löscht SiteSync deshalb nichts; alles vorher Vorhandene gilt als unverwaltet und bleibt bestehen. Erst Dateien, die SiteSync ab diesem Punkt aktiv schreibt, kommen in seine Verwaltung.
+Migrations-Verhalten: Bei der Einführung des Tracking-Sets existiert noch keine `managed-files.json`. Das Set startet leer (Clean Slate). Beim ersten Deploy nach Inkrafttreten löscht SiteSync deshalb nichts; alles vorher Vorhandene gilt als unverwaltet und bleibt bestehen. Erst Dateien, die SiteSync ab diesem Punkt aktiv schreibt, kommen in seine Verwaltung. Eine eventuell vorhandene Legacy-Datei im alten Listenformat (`["path", ...]`) wird kompatibel gelesen; bis das Set im neuen Format überschrieben wurde, ist die Konflikt-Erkennung für diese Einträge deaktiviert (keine SHA gespeichert).
 
 ### Atomic-Deploy-Algorithmus
 
