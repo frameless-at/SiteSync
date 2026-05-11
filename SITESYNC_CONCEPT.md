@@ -73,31 +73,25 @@ SiteSync betreibt einen **eigenen** `github_token`. Da ein Anwender mit installi
 
 Begründung: Eigenständigkeit bleibt der Default (Modul ohne GitSync uneingeschränkt nutzbar), aber bei Co-Installation wird die UX-Hürde „Token doppelt eintragen" vermieden. Die Soft-Dependency ist explizit, opt-in und auf Token-Lesen begrenzt — kein Code-Pfad in SiteSync verlangt GitSync zur Laufzeit.
 
-### GitHub-Client wiederverwenden
-**Strategie: Option A (Datei kopieren, umbenennen).**
+### GitHub-Client
+`SiteSyncGitHub.php` ist ein eigenständiger ~750-Zeilen-REST-Client. Eine echte Library-Extraktion (drittes Modul) wäre Overkill.
 
-`GitSyncGitHub.php` aus dem GitSync-Repo wird kopiert nach `SiteSync/SiteSyncGitHub.php`, Klasse umbenannt zu `SiteSyncGitHub`. ~5 Min Arbeit, dafür null Klassen-Kollision.
-
-Begründung: Pragmatisch. Klasse ist ~750 Zeilen reiner REST-Client, ändert sich selten. Echte Library-Extraction (drittes Modul) wäre Overkill.
-
-### UX/UI 1:1 von GitSync übernehmen
-**Die UX und das UI von GitSync sind erprobt und perfekt – sie werden 1:1 für SiteSync übernommen.** Konkret:
-
-- **Admin-Layout**: gleiche `MarkupAdminDataTable`-Struktur, gleiche Spalten-Pattern, gleiche Action-Links.
-- **Branches-View**: identisch zu `executeBranches()` in GitSync (`GitSync.module.php:939-1051`) – Branch-Name, Last-Commit-SHA als Link, Datum, Status-Badge, Action-Button.
-- **Status-Badges**: gleiche Farben (`#4CAF50` für „active/up to date", `#FF9800` für „updates available", `#1565C0` mit Bolt-Icon für Webhook-aktiv).
-- **Webhook-Credentials-Modal**: gleiche UIkit-Modal-Struktur (`GitSync.module.php:486-493`), gleiche Felder (Payload URL + Secret), gleiches Copy-on-Click-Pattern.
-- **Form-Pattern**: `InputfieldForm` + `InputfieldFieldset`, kollabierbar, gleiche Submit-Button-Stilistik mit fa-Icons.
+### Admin-UX/UI
+- **Admin-Layout**: `MarkupAdminDataTable`-Struktur mit klaren Spalten-Patterns und Action-Links.
+- **Branches-View**: Branch-Name, Last-Commit-SHA als Link, Datum, Status-Badge, Action-Button.
+- **Status-Badges**: `#4CAF50` für „active", `#FF9800` für „updates available" und „not deployed", `#1565C0` mit Bolt-Icon für Webhook-aktiv.
+- **Webhook-Credentials-Modal**: UIkit-Modal mit Payload URL + Secret, Copy-on-Click-Pattern.
+- **Form-Pattern**: `InputfieldForm` + `InputfieldFieldset`, kollabierbar, Submit-Buttons mit fa-Icons.
 - **Notice-Pattern**: `$this->message()` / `$this->warning()` / `$this->error()` mit `Notice::allowMarkup` wo nötig.
-- **fa-Icons**: gleiches Vokabular (`fa-github`, `fa-code-fork`, `fa-download`, `fa-bolt`, `fa-check`, `fa-chain-broken`).
-- **CSRF + Permission**: identisches Pattern (CSRF-Token in versteckten Forms, dedizierte Permission, Markdown-Notices für fehlende Konfig).
+- **fa-Icons**: `fa-github`, `fa-code-fork`, `fa-download`, `fa-bolt`, `fa-check`, `fa-chain-broken`, `fa-undo`, `fa-history`.
+- **CSRF + Permission**: CSRF-Token in versteckten Forms, dedizierte Permission `sitesync`, Markdown-Notices für fehlende Konfig.
 - **Rate-Limit-Anzeige** unten auf jeder API-Seite.
-- **Setup-Page** unter „Setup > SiteSync" (statt „Setup > GitSync").
+- **Setup-Page** unter „Setup > SiteSync".
 
-Die einzigen UI-Änderungen gegenüber GitSync sind die Konzept-Anpassungen:
+Konzept-spezifische UI-Eigenschaften:
 - Hauptseite zeigt **eine Repo-Verbindung** statt einer Tabelle mit n Mappings.
-- Action-Spalte enthält **„Switch"** statt „Sync" (semantisch korrekter für Branch-Wechsel).
-- Zusätzliche **Switch-Historie** als zweite Tabelle unten („Last 10 deploys").
+- Action-Spalte enthält **„Switch"** (oder **„Sync now"** bei pendierenden Updates auf dem aktiven Branch).
+- Zusätzliche **Switch-Historie** als zweite Tabelle unten („Recent deploys").
 - Konfig-Sektion „Path Filters" mit Allowlist/Denylist-Editor.
 
 ---
@@ -108,7 +102,7 @@ Die einzigen UI-Änderungen gegenüber GitSync sind die Konzept-Anpassungen:
 SiteSync/
 ├── SiteSync.module.php        Process-Modul (Admin-UI + Switch-Logik)
 ├── SiteSyncConfig.php         Token, Webhook-Secret, Repo, Pfad-Filter, Hooks
-├── SiteSyncGitHub.php         GitHub-REST-Client (Kopie aus GitSync, umbenannt)
+├── SiteSyncGitHub.php         GitHub-REST-Client
 ├── SiteSyncDeploy.php         Atomic-Deploy-Engine (Staging-Dir, Lock, Snapshot)
 ├── SiteSync.js                Optional, falls AJAX-Branch-Refresh gebraucht wird
 ├── LICENSE                    MIT (wie GitSync)
@@ -188,10 +182,12 @@ backups/**
 ```
 
 ### Differenzialer Sync (übernommen aus GitSync)
-Identische Engine wie `GitSync::performSync()` (`GitSync.module.php:1127-1257`), aber:
-- Operiert auf `/site/` statt `/site/modules/X/`.
+Eigene Sync-Engine in `SiteSyncDeploy::deploy()`:
+- Operiert auf `/site/`.
 - Pfad-Filter VOR dem Diff anwenden – nicht erlaubte Pfade landen weder in toUpdate noch in toDelete.
 - Löschungen nur innerhalb der Allowlist (nie außerhalb des Sync-Scope).
+- Hardcoded geschützte Pfade (`templates/admin.php`, `config.php`, `config-dev.php`, `.htaccess`, `install.php`, sowie `modules/SiteSync/`) sind immer ausgeschlossen, unabhängig von der User-Konfig.
+- Plausibilitätsprüfung (`guardDestructiveDeploy`): bricht ab, wenn ein Deploy 0 Updates aber ≥5 Löschungen ergibt oder mehr als 50 % der lokalen Dateien gelöscht würden — beides starke Indikatoren für eine Fehlkonfiguration.
 
 ### Rollback
 - Switch-Historie speichert pro Deploy: timestamp, branch, commit-sha, snapshot-pfad.
@@ -203,13 +199,12 @@ Identische Engine wie `GitSync::performSync()` (`GitSync.module.php:1127-1257`),
 ## Webhook-Flow
 
 ### Endpoint: `/sitesync-webhook/`
-Kopiert aus GitSync (`GitSync.module.php:194-319`), aber:
 - Reagiert nur auf Pushes des **konfigurierten Repos**.
 - **Auto-Deploy nur**, wenn `ref` == `active_branch` UND `auto_deploy_on_push == true`.
 - Pushes auf andere Branches: HTTP 200 + Log + Notification (kein Deploy).
 
 ### Sicherheit
-- HMAC-SHA256-Verifikation via `X-Hub-Signature-256` (identisch GitSync).
+- HMAC-SHA256-Verifikation via `X-Hub-Signature-256`.
 - HTTP 403 bei fehlender/ungültiger Signatur.
 - Rate-Limit auf Modul-Ebene: max 1 Deploy / 30s pro Branch (verhindert Push-Storms).
 
@@ -286,9 +281,9 @@ Tabelle mit allen Branches, Spalten:
 - [ ] Switch-Historie + Rollback-Action.
 
 ### Phase 3 – Webhook (1 Tag)
-- [ ] Webhook-Endpoint aus GitSync portieren (`/sitesync-webhook/`).
+- [ ] Webhook-Endpoint (`/sitesync-webhook/`).
 - [ ] `auto_deploy_on_push` Logik.
-- [ ] Webhook-Credentials-Modal (1:1 GitSync).
+- [ ] Webhook-Credentials-Modal.
 
 ### Phase 4 – Hooks & Polish (1 Tag)
 - [ ] Pre/Post-Deploy-Hooks.
@@ -297,8 +292,6 @@ Tabelle mit allen Branches, Spalten:
 
 ### Phase 5 – Deferred UX
 - [ ] Token-Feld bei aktiver `use_gitsync_token`-Checkbox UND gefülltem `github_token` per zuverlässigem Mechanismus ausblenden (PW-`showIf` wertet Password-Inputs auf Initial-Render nicht zuverlässig aus; Lösung wahrscheinlich ein eigenes JS-Snippet, das auf Input-Events des Passwortfeldes lauscht und die Checkbox-Sichtbarkeit per `pwInit`/`Inputfields.toggleField` direkt steuert).
-
-**Gesamt: ~5–6 Tage MVP.** Engine-Logik und UI-Pattern aus GitSync sparen ~60% der Arbeit.
 
 ---
 
@@ -309,42 +302,20 @@ Wenn du in einer neuen Session in diesem Repo loslegst, gib Claude folgenden Pro
 ```
 Wir bauen SiteSync, ein ProcessWire-Modul für branch-basiertes Deployment
 ganzer /site/-Verzeichnisse via GitHub. Konzept liegt in SITESYNC_CONCEPT.md.
-Das GitSync-Modul (Schwesterprojekt) ist in diesem Repo geklont und dient
-als Vorlage für UX/UI und als Quelle für SiteSyncGitHub.php.
 
 WICHTIG:
-- UX/UI 1:1 von GitSync übernehmen. Sie ist erprobt und perfekt.
-  Layouts, Tabellen, Modals, Badges, fa-Icons, Form-Patterns – alles wie
-  GitSync, nur Action „Switch" statt „Sync" und ein Repo statt n Module.
 - Pushes von Auto-Tools (Claude) gehen IMMER auf Feature-Branches
   (claude/<task> oder feature/<name>), NIEMALS direkt auf den aktiv
   deployten Branch (live-stable/main).
 - Branch-Protection auf live-stable/main ist Voraussetzung.
 - Path-Denylist (assets/, config.php, etc.) ist NICHT optional.
-
-Starte mit Phase 1 der Roadmap: Modul-Skeleton, GitHub-Client kopieren,
-Konfig-Page, Hauptseite + Branches-View nach GitSync-Vorbild.
-Für UI-Patterns: GitSync.module.php als Referenz.
+- Hardcoded geschützte Pfade (modules/SiteSync/, templates/admin.php, …)
+  sind im Deploy-Pfad fest verdrahtet und nicht durch User-Konfig
+  überschreibbar.
 ```
-
----
-
-## Referenz-Dateien aus GitSync (als Vorlage)
-
-| Datei | Zeilen | Was übernehmen |
-|---|---|---|
-| `GitSyncGitHub.php` | komplett | Kopieren, Klasse umbenennen zu `SiteSyncGitHub` |
-| `GitSync.module.php:186-204` | Webhook URL Hook | Endpoint anpassen auf `/sitesync-webhook/` |
-| `GitSync.module.php:209-319` | Webhook Handler | Repo-Match-Logik vereinfachen (nur 1 Repo) |
-| `GitSync.module.php:363-506` | Hauptseite (UI) | Auf 1-Repo-Layout umbauen, Switch-Historie ergänzen |
-| `GitSync.module.php:939-1051` | Branches-View | 1:1 übernehmen, Sync-Button → Switch-Button |
-| `GitSync.module.php:1127-1257` | performSync | Als Basis für `SiteSyncDeploy::deploy()`, Atomic-Layer ergänzen |
-| `GitSync.module.php:1273-1295` | buildLocalFileMap | 1:1, mit Path-Filter erweitert |
-| `GitSync.module.php:1359-1427` | Permission-Checks | 1:1 übernehmen |
-| `GitSyncConfig.php` | komplett | Als Vorlage, Felder gemäß Konfig-Tabelle erweitern |
 
 ---
 
 ## Lizenz
 
-MIT – konsistent mit GitSync.
+MIT.
