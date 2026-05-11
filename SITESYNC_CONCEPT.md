@@ -319,10 +319,11 @@ Tabelle mit allen Branches, Spalten:
 - [ ] `auto_deploy_on_push` Logik.
 - [ ] Webhook-Credentials-Modal.
 
-### Phase 4 – Hooks & Polish (1 Tag)
-- [ ] Pre/Post-Deploy-Hooks.
-- [ ] Rate-Limit-Anzeige.
-- [ ] README, Screenshots.
+### Phase 4 – Hooks & Polish (1 Tag) — **erledigt** (Screenshots offen)
+- [x] Pre/Post-Deploy-Hooks (inkl. Exception-Handling laut Phase-5-Trio I).
+- [x] Rate-Limit-Anzeige (Fuß der Hauptseite).
+- [x] README.
+- [ ] Screenshots (manueller Schritt, kein Code).
 
 ### Phase 5 – Resilience & Polish — **erledigt**
 
