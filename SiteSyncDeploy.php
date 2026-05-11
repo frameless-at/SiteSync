@@ -139,6 +139,15 @@ class SiteSyncDeploy extends Wire {
             foreach ($remoteTree as $entry) {
                 if ($entry['type'] !== 'blob') continue;
 
+                // git symlinks have mode 120000 — the blob content is the
+                // target path, not file content. Writing them as a regular
+                // file would lose the indirection and leave a literal
+                // "../some/path" text file behind. Skip + log.
+                if (($entry['mode'] ?? '') === '120000') {
+                    $log->save('sitesync', "Skipped symlink in remote tree: {$entry['path']}");
+                    continue;
+                }
+
                 $path = $entry['path'];
                 if (strpos($path, '..') !== false || $path[0] === '/') {
                     throw new SiteSyncException("Suspicious path in remote tree: {$path}");
@@ -281,6 +290,20 @@ class SiteSyncDeploy extends Wire {
             // ── 10. Atomic writes: pass 2 rename each tmp -> final ────────
             $updated = 0;
             foreach ($tmpEntries as $i => $entry) {
+                // Refuse to silently replace a symlink with a regular file.
+                // buildLocalFileMap already skips symlinks, so they never
+                // end up in toUpdate via a SHA mismatch — but a brand-new
+                // path in the branch can still collide with a symlink the
+                // operator placed under that name. Better to abort with a
+                // clear error than to lose the indirection.
+                if (is_link($entry['final'])) {
+                    $log->save('sitesync', "REFUSED: {$entry['final']} is a symlink, won't replace with regular file");
+                    $this->cleanupTmps(array_slice($tmpEntries, $i));
+                    throw new SiteSyncException(sprintf(
+                        'Refusing to overwrite symlink %s with a regular file. Remove the symlink manually if you want SiteSync to take over this path.',
+                        $entry['final']
+                    ));
+                }
                 if (!@rename($entry['tmp'], $entry['final'])) {
                     // Rename only fails on POSIX in pathological cases (cross-device,
                     // out of inodes, perms changed mid-deploy). No clean recovery —
@@ -597,6 +620,12 @@ class SiteSyncDeploy extends Wire {
             $base = 'phar://' . $snapshotPath . '/';
 
             $restored = 0;
+            // We rebuild the managed-files set from the snapshot contents
+            // so a subsequent preview doesn't flag every restored path as
+            // a "local conflict" (which it would if managed-files.json
+            // still reflected the post-deploy state the restore just
+            // reverted).
+            $newManaged = [];
             $iter = new \RecursiveIteratorIterator(
                 new \RecursiveDirectoryIterator($base, \RecursiveDirectoryIterator::SKIP_DOTS),
                 \RecursiveIteratorIterator::LEAVES_ONLY
@@ -633,8 +662,20 @@ class SiteSyncDeploy extends Wire {
                     @unlink($tmpPath);
                     throw new SiteSyncException("Atomic rename failed for {$finalPath}");
                 }
+
+                // Record the git blob-SHA of the restored content; this is
+                // the SHA the preview compares against when looking for
+                // local modifications, so storing it here keeps the
+                // restored state classified as "clean tracked file".
+                $blob = "blob " . strlen($content) . "\0" . $content;
+                $newManaged[$rel] = sha1($blob);
                 $restored++;
             }
+
+            // Overwrite managed-files.json with the restored set. Path is
+            // saveManagedFiles' standard target, so we re-use it with an
+            // empty "previous" map and the new set as "toUpdate".
+            $this->saveManagedFiles([], $newManaged, $newManaged);
 
             $this->wire('modules')->refresh();
             $log->save('sitesync', sprintf('Restored %d files from snapshot %s', $restored, basename($snapshotPath)));
@@ -683,6 +724,8 @@ class SiteSyncDeploy extends Wire {
         $remoteFiles = [];
         foreach ($remoteTree as $entry) {
             if ($entry['type'] !== 'blob') continue;
+            // Match deploy(): skip git-symlink entries silently in preview too.
+            if (($entry['mode'] ?? '') === '120000') continue;
             $path = $entry['path'];
             if (strpos($path, '..') !== false || $path === '' || $path[0] === '/') continue;
             if ($subpath !== '') {
@@ -1027,6 +1070,15 @@ class SiteSyncDeploy extends Wire {
 
             // Ignore tmp files left behind by a crashed deploy
             if (substr($rel, -strlen(self::TMP_SUFFIX)) === self::TMP_SUFFIX) continue;
+
+            // Symlinks are user-managed indirection (typically used to share
+            // a vendored module across sites). is_file() returns true for a
+            // symlink pointing at a regular file, so SplFileInfo::isFile()
+            // doesn't exclude them — we check is_link() explicitly. A
+            // skipped symlink stays unmanaged: SiteSync neither hashes the
+            // pointed-to content nor would it ever schedule the symlink
+            // itself for delete.
+            if (is_link($fullPath)) continue;
 
             if (!$this->isPathAllowed($rel)) continue;
 

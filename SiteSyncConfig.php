@@ -73,6 +73,37 @@ class SiteSyncConfig extends ModuleConfig {
             $f->description = $this->_('GitSync is installed on this site. Enable this to avoid maintaining the same token in two modules. Your own token (above) always takes precedence when set.');
             $f->columnWidth = 100;
             $fs->add($f);
+
+            // Bidirectional show/hide between the token input and the
+            // GitSync-fallback checkbox. PW's built-in showIf reliably
+            // hides the token input when the checkbox is ticked (because
+            // a checkbox value is easy to evaluate at first paint), but
+            // the reverse direction — hide the checkbox while the token
+            // password input has a value — needs JS: showIf cannot read
+            // a password input's value on initial render. The snippet
+            // listens to input events on the token field and toggles the
+            // checkbox's wrapper visibility live.
+            /** @var InputfieldMarkup $f */
+            $f = $this->wire('modules')->get('InputfieldMarkup');
+            $f->attr('name', '_sitesync_token_toggle');
+            $f->value = '<script>'
+                . '(function(){'
+                . 'function $$(sel){return document.querySelector(sel);}'
+                . 'function run(){'
+                . 'var t=$$(\'input[name="github_token"]\'),'
+                . 'cb=$$(\'.Inputfield_use_gitsync_token\');'
+                . 'if(!t||!cb)return;'
+                . 'function upd(){cb.style.display=t.value.length>0?"none":"";}'
+                . 't.addEventListener("input",upd);'
+                . 'upd();'
+                . '}'
+                . 'if(document.readyState==="loading")'
+                . 'document.addEventListener("DOMContentLoaded",run);'
+                . 'else run();'
+                . '})();'
+                . '</script>';
+            $f->skipLabel = Inputfield::skipLabelBlank;
+            $fs->add($f);
         }
 
         /** @var InputfieldURL $f */

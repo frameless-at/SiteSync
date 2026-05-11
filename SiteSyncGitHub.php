@@ -131,7 +131,30 @@ class SiteSyncGitHub {
         }
 
         if ($httpCode === 401) {
-            throw new SiteSyncException("GitHub authentication failed. Check your access token in the module settings.");
+            // Spell out the two likely causes so the operator doesn't have
+            // to dig through GitHub docs or the raw response: the token is
+            // either invalid/expired/revoked, or it never had access to
+            // the configured repository in the first place.
+            throw new SiteSyncException(
+                'GitHub authentication failed (HTTP 401). The Personal Access Token in '
+                . 'Setup → SiteSync → Settings is invalid, expired, or revoked. '
+                . 'Generate a fresh fine-grained token with "Contents: read" access '
+                . 'to the configured repository and paste it into the token field.'
+            );
+        }
+
+        if ($httpCode === 403) {
+            // Not rate-limit (handled above). Most common cause is a token
+            // that lacks the scope for the requested operation, e.g. a
+            // fine-grained token that doesn't include this repository or
+            // doesn't grant "Contents: read".
+            $apiMessage = $data['message'] ?? '';
+            throw new SiteSyncException(
+                'GitHub returned 403 Forbidden. The configured token does not have permission for this operation. '
+                . 'Check that the token in Setup → SiteSync → Settings grants "Contents: read" access to the '
+                . 'configured repository.'
+                . ($apiMessage !== '' ? ' API message: ' . $apiMessage : '')
+            );
         }
 
         if ($httpCode < 200 || $httpCode >= 300) {
@@ -301,6 +324,7 @@ class SiteSyncGitHub {
                 'sha' => $entry['sha'],
                 'size' => $entry['size'] ?? 0,
                 'type' => $entry['type'],
+                'mode' => $entry['mode'] ?? '',
             ];
         }
 
@@ -339,6 +363,7 @@ class SiteSyncGitHub {
                 'sha' => $entry['sha'],
                 'size' => $entry['size'] ?? 0,
                 'type' => $entry['type'],
+                'mode' => $entry['mode'] ?? '',
             ];
         }
         return $files;

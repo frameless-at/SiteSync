@@ -840,9 +840,17 @@ class SiteSync extends Process {
         // POST: execute deploy. GET: render preview with diff statistics.
         if ($input->requestMethod() === 'POST') {
             $session->CSRF->validate();
+            // SHA pinning: the preview captured a specific commit and the
+            // user agreed to deploy *that*. If a fresh push has moved the
+            // branch HEAD between preview render and confirm, deploy()
+            // still resolves the tree by the pinned SHA instead of the
+            // new HEAD. Limited to a 40-char hex string for safety.
+            $pinnedSha = (string)$input->post('preview_sha');
+            if (!preg_match('/^[0-9a-f]{40}$/', $pinnedSha)) $pinnedSha = '';
+
             try {
                 $deployer = new SiteSyncDeploy($this, $this->getGitHub());
-                $result = $deployer->deploy($branch, 'manual');
+                $result = $deployer->deploy($branch, 'manual', $pinnedSha);
 
                 // A successful manual deploy has resolved whatever the
                 // webhook was holding back: either the user pushed the
@@ -1001,6 +1009,7 @@ class SiteSync extends Process {
         $out .= '<form method="post" action="./" style="margin-top:1em">';
         $out .= sprintf('<input type="hidden" name="%s" value="%s">', $sanitizer->entities($csrfName), $sanitizer->entities($csrfValue));
         $out .= sprintf('<input type="hidden" name="branch" value="%s">', $sanitizer->entities($branch));
+        $out .= sprintf('<input type="hidden" name="preview_sha" value="%s">', $sanitizer->entities($preview['sha']));
         $out .= '<button type="submit" class="ui-button ui-priority-primary"><i class="fa fa-download"></i> ' . $this->_('Confirm switch') . '</button> ';
         $out .= '<a class="ui-button" href="../"><i class="fa fa-times"></i> ' . $this->_('Cancel') . '</a>';
         $out .= '</form>';
