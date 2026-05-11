@@ -980,29 +980,58 @@ class SiteSync extends Process {
     // =========================================================================
 
     /**
-     * Render a list of /site/-relative paths as compact monospaced HTML.
-     * Paths under modules/<Foo>/ are collapsed into a per-module
-     * <details> block — native browser behavior shows just the summary
-     * row by default and reveals the full path list on click, so a
-     * preserved set of a few thousand files from a manually installed
-     * module doesn't drown the preview but is still inspectable.
+     * Render a list of /site/-relative paths as a recursively collapsible
+     * directory tree. At every level the renderer splits the input into
+     * "direct files in this directory" and "sub-directory buckets". A
+     * sub-directory whose bucket contains less than $threshold files is
+     * inlined as flat path rows; a sub-directory at or above the
+     * threshold becomes a <details> block whose body is the result of a
+     * recursive call. Native browser <details> handles the expand/collapse
+     * with no JS and no AJAX – the full tree is in the rendered HTML, so
+     * ctrl-F also matches inside closed branches.
      *
-     * Returns "–" for an empty list. Output is already HTML-escaped.
+     * Returns "–" for an empty list. Output is HTML-escaped.
      */
-    protected function renderCompactedPaths(array $paths): string {
+    protected function renderCompactedPaths(array $paths, string $prefix = '', int $threshold = 10): string {
         if (empty($paths)) return '–';
         $sanitizer = $this->wire('sanitizer');
 
-        $flat = [];
-        $byModule = [];
+        $prefixLen = strlen($prefix);
+        $files = [];   // paths whose relative form has no further '/'
+        $subdirs = []; // sub-name => list of paths under it
         foreach ($paths as $p) {
-            if (preg_match('#^modules/([^/]+)/#', $p, $m)) {
-                $byModule[$m[1]][] = $p;
+            $rel = $prefixLen === 0 ? $p : substr($p, $prefixLen);
+            $slashPos = strpos($rel, '/');
+            if ($slashPos === false) {
+                $files[] = $p;
             } else {
-                $flat[] = $p;
+                $sub = substr($rel, 0, $slashPos);
+                $subdirs[$sub][] = $p;
             }
         }
-        ksort($byModule);
+        sort($files);
+        ksort($subdirs);
+
+        // Sub-directories below the threshold get inlined as flat lines
+        // instead of an almost-empty <details>; sub-directories at or
+        // above the threshold become an own collapsible block.
+        $flat = $files;
+        $detailsBlocks = '';
+        foreach ($subdirs as $subname => $subpaths) {
+            if (count($subpaths) < $threshold) {
+                sort($subpaths);
+                foreach ($subpaths as $sp) $flat[] = $sp;
+                continue;
+            }
+            $fullSubDir = $prefix . $subname . '/';
+            $label = sprintf('%s  (%d files)', $fullSubDir, count($subpaths));
+            $detailsBlocks .= '<details style="margin:.25em 0">'
+                           . '<summary style="cursor:pointer">' . $sanitizer->entities($label) . '</summary>'
+                           . '<div style="margin-left:1.5em">'
+                           . $this->renderCompactedPaths($subpaths, $fullSubDir, $threshold)
+                           . '</div></details>';
+        }
+        sort($flat);
 
         $out = '';
         if (!empty($flat)) {
@@ -1010,15 +1039,7 @@ class SiteSync extends Process {
                   . $sanitizer->entities(implode("\n", $flat))
                   . '</pre>';
         }
-        foreach ($byModule as $name => $files) {
-            $label = sprintf('modules/%s/  (%d files)', $name, count($files));
-            $out .= '<details style="margin:.25em 0">'
-                  . '<summary style="cursor:pointer">' . $sanitizer->entities($label) . '</summary>'
-                  . '<pre style="margin:.25em 0 .5em 1.5em;background:transparent;font-size:inherit">'
-                  . $sanitizer->entities(implode("\n", $files))
-                  . '</pre>'
-                  . '</details>';
-        }
+        $out .= $detailsBlocks;
         return $out;
     }
 
