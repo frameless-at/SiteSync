@@ -326,13 +326,21 @@ class SiteSyncDeploy extends Wire {
                 $this->removeEmptyDirectories($siteDir);
             }
 
-            // ── 12. Refresh PW caches ─────────────────────────────────────
-            $this->wire('modules')->refresh();
-
-            // ── 13. Persist state + history ───────────────────────────────
+            // ── 12. Persist state + history ───────────────────────────────
+            // Must run before any further DB-bound step (modules->refresh,
+            // post-deploy hook). A long-running deploy with many blob
+            // downloads / a large snapshot can pass MySQL's wait_timeout
+            // during the file phase; PDO does not auto-reconnect, so the
+            // first DB query after the dead connection throws. If that
+            // happened in refresh() before persistDeployState ran, the
+            // files would be committed on disk but last_commit_sha would
+            // stay on the previous SHA – UI shows "updates available"
+            // forever. ensureDbConnection() reanimates the link before the
+            // critical write.
+            $this->ensureDbConnection();
             $this->persistDeployState($branch, $resolvedSha, $source, $snapshotPath);
 
-            // ── 13b. Update the managed-files set ─────────────────────────
+            // ── 12b. Update the managed-files set ─────────────────────────
             // From now on these paths count as "SiteSync-managed" – the
             // next deploy may delete them if they vanish from the branch.
             // Paths that existed locally but weren't in toUpdate / didn't
@@ -340,6 +348,13 @@ class SiteSyncDeploy extends Wire {
             // stay unmanaged so SiteSync doesn't silently claim ownership
             // of files it never actually touched.
             $this->saveManagedFiles($managed, $remoteFiles, $toUpdate);
+
+            // ── 13. Refresh PW caches ─────────────────────────────────────
+            // Same connection caveat as above; failure here is only
+            // cosmetic (state is persisted), but a fresh connection keeps
+            // the post-deploy hook and the final log line from blowing up.
+            $this->ensureDbConnection();
+            $this->wire('modules')->refresh();
 
             // ── 14. Post-deploy hook ──────────────────────────────────────
             // All mutations are done; if the hook fails we still consider
@@ -1148,6 +1163,31 @@ class SiteSyncDeploy extends Wire {
     // =========================================================================
     // State persistence
     // =========================================================================
+
+    /**
+     * Reanimate the PDO connection if MySQL closed it during the file phase
+     * of the deploy (typical cause: wait_timeout exceeded while downloading
+     * many blobs or compressing a large snapshot). PHP's PDO does not
+     * auto-reconnect; the first query after a dropped link throws
+     * "MySQL server has gone away" and aborts whatever DB write follows.
+     *
+     * Cheap when the connection is fine (one SELECT 1). When it is dead,
+     * close the dead handle and let PDO lazily build a fresh one on the
+     * retry query.
+     */
+    protected function ensureDbConnection(): void {
+        $db = $this->wire('database');
+        try {
+            $db->query('SELECT 1')->execute();
+            return;
+        } catch (\Throwable $e) {
+            // fall through to reconnect
+        }
+        if (method_exists($db, 'closeConnection')) {
+            $db->closeConnection();
+        }
+        $db->query('SELECT 1')->execute();
+    }
 
     protected function persistDeployState(string $branch, string $sha, string $source, string $snapshotPath = ''): void {
         $modules = $this->wire('modules');
