@@ -19,6 +19,7 @@ require_once __DIR__ . '/SiteSyncDeploy.php';
  * @property string $last_synced
  * @property int    $webhook_active
  * @property string $webhook_secret
+ * @property string $webhook_held_back
  * @property int    $auto_deploy_on_push
  * @property string $protected_branches
  * @property string $path_allowlist
@@ -269,6 +270,30 @@ class SiteSync extends Process {
 
         try {
             $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+
+            // Pre-flight: refuse the deploy if it would overwrite tracked
+            // files that have local modifications (someone edited the file
+            // directly on the server and never pushed the change back).
+            // Persist the held-back state so the next admin page render
+            // surfaces it; manual switch / sync-now clears it again.
+            $preview = $deployer->previewDeploy($branch);
+            if (!empty($preview['conflicts'])) {
+                $this->recordHeldBackWebhook($branch, $preview);
+                http_response_code(409);
+                $log->save('sitesync', sprintf(
+                    '[webhook] Held back %s @ %s: %d tracked file(s) modified locally',
+                    $branch, $preview['short_sha'], $preview['conflict_count']
+                ));
+                echo json_encode([
+                    'ok' => false,
+                    'error' => 'local_conflicts',
+                    'message' => sprintf('Auto-deploy held back: %d tracked file(s) have local modifications.', $preview['conflict_count']),
+                    'conflicts' => $preview['conflicts'],
+                    'commit' => $preview['short_sha'],
+                ]);
+                return;
+            }
+
             $result = $deployer->deploy($branch, 'webhook');
 
             // First successful webhook delivery flips the bolt badge on.
@@ -290,6 +315,37 @@ class SiteSync extends Process {
             $log->save('sitesync', "[webhook] Deploy FAILED for {$branch}: " . $e->getMessage());
             echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
         }
+    }
+
+    /**
+     * Persist the fact that a webhook delivery was held back because of
+     * local modifications, so the admin page can surface a prominent
+     * warning until somebody acts on it (manual switch / sync-now).
+     */
+    protected function recordHeldBackWebhook(string $branch, array $preview): void {
+        $modules = $this->wire('modules');
+        $current = $modules->getConfig($this);
+        $modules->saveConfig($this, array_merge($current, [
+            'webhook_held_back' => json_encode([
+                'timestamp' => date('c'),
+                'branch'    => $branch,
+                'sha'       => $preview['sha'],
+                'short_sha' => $preview['short_sha'],
+                'conflicts' => $preview['conflicts'],
+            ]),
+        ]));
+    }
+
+    /**
+     * Clear the held-back marker. Called after a successful manual deploy
+     * — at that point either the user pushed the local change first or
+     * decided to drop it; either way the previous warning is stale.
+     */
+    protected function clearHeldBackWebhook(): void {
+        if ((string)$this->webhook_held_back === '') return;
+        $modules = $this->wire('modules');
+        $current = $modules->getConfig($this);
+        $modules->saveConfig($this, array_merge($current, ['webhook_held_back' => '']));
     }
 
     /**
@@ -361,11 +417,52 @@ class SiteSync extends Process {
             ));
         }
 
-        $out = $this->renderRepoStatus($parsed);
+        $out  = $this->renderHeldBackBanner();
+        $out .= $this->renderRepoStatus($parsed);
         $out .= $this->renderBranchesTable($parsed);
         $out .= $this->renderSwitchHistory($parsed);
         $out .= $this->renderRateLimit();
 
+        return $out;
+    }
+
+    /**
+     * Render a prominent warning at the very top of the main page when a
+     * webhook delivery was held back because of local conflicts. The
+     * banner shows when, which commit, and the affected files; it stays
+     * visible until the operator runs a manual sync that succeeds, at
+     * which point ___executeSwitch clears webhook_held_back.
+     */
+    protected function renderHeldBackBanner(): string {
+        $raw = (string)$this->webhook_held_back;
+        if ($raw === '') return '';
+        $entry = json_decode($raw, true);
+        if (!is_array($entry) || empty($entry['conflicts'])) return '';
+
+        $sanitizer = $this->wire('sanitizer');
+        $count = count($entry['conflicts']);
+        $branch = isset($entry['branch']) ? $sanitizer->entities($entry['branch']) : '';
+        $sha    = isset($entry['short_sha'])
+            ? $entry['short_sha']
+            : substr((string)($entry['sha'] ?? ''), 0, 7);
+        $when   = !empty($entry['timestamp']) ? wireRelativeTimeStr($entry['timestamp']) : $this->_('recently');
+
+        $out  = '<div class="uk-alert uk-alert-danger" style="margin:1em 0">';
+        $out .= '<strong><i class="fa fa-exclamation-circle"></i> '
+              . sprintf($this->_('Webhook auto-deploy was held back %s.'), $sanitizer->entities($when))
+              . '</strong> ';
+        $out .= sprintf(
+            $this->_('Commit %s on branch %s would overwrite %d locally-modified tracked file(s).'),
+            '<code>' . $sanitizer->entities($sha) . '</code>',
+            '<code>' . $branch . '</code>',
+            $count
+        );
+        $out .= '<br>' . $this->_('Push your local changes to the branch (or accept losing them), then click Sync now to apply the new commit. The next successful sync clears this notice.');
+        $out .= '<details style="margin-top:.5em"><summary style="cursor:pointer">' . $this->_('Show affected files') . '</summary>';
+        $out .= '<div style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace;margin-top:.5em">'
+              . $this->renderCompactedPaths($entry['conflicts'])
+              . '</div></details>';
+        $out .= '</div>';
         return $out;
     }
 
@@ -741,6 +838,12 @@ class SiteSync extends Process {
             try {
                 $deployer = new SiteSyncDeploy($this, $this->getGitHub());
                 $result = $deployer->deploy($branch, 'manual');
+
+                // A successful manual deploy has resolved whatever the
+                // webhook was holding back: either the user pushed the
+                // local change, or they accepted losing it. Clear the
+                // banner either way.
+                $this->clearHeldBackWebhook();
 
                 if ($result['status'] === 'up_to_date') {
                     $this->message(sprintf(

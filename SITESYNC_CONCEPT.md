@@ -217,10 +217,22 @@ Eigene Sync-Engine in `SiteSyncDeploy::deploy()`:
 - **Auto-Deploy nur**, wenn `ref` == `active_branch` UND `auto_deploy_on_push == true`.
 - Pushes auf andere Branches: HTTP 200 + Log + Notification (kein Deploy).
 
+### Hold-back bei lokalen Konflikten
+Vor jedem Auto-Deploy aus dem Webhook führt der Handler einen `previewDeploy()` aus und prüft das `conflicts`-Set (siehe Sync-Engine, „Tracked Sync"). Sobald mindestens ein Konflikt vorliegt — also eine getrackte Datei auf dem Server zwischen dem letzten Deploy und jetzt direkt geändert wurde — wird der Deploy **nicht** ausgeführt:
+
+- HTTP 409 als Antwort an GitHub, JSON-Body enthält die Konflikt-Pfade.
+- Log-Eintrag „Held back …: N tracked file(s) modified locally".
+- Persistierter Konflikt-State in `webhook_held_back` (Zeitstempel, Branch, Commit-SHA, Pfade).
+- Im Admin: roter Hinweisbalken oben auf der Hauptseite mit Commit-Bezug, Branch-Name, betroffenen Pfaden (im aufklappbaren Tree) und Handlungsanweisung „Push your local changes to the branch, then click Sync now".
+- Der nächste erfolgreiche manuelle Deploy (Switch / Sync now) räumt `webhook_held_back` automatisch auf.
+
+Damit kann ein direkt auf dem Server angewandter Hotfix nicht unbemerkt durch einen späteren Push aus dem Repository überschrieben werden.
+
 ### Sicherheit
 - HMAC-SHA256-Verifikation via `X-Hub-Signature-256`.
 - HTTP 403 bei fehlender/ungültiger Signatur.
 - Rate-Limit auf Modul-Ebene: max 1 Deploy / 30s pro Branch (verhindert Push-Storms).
+- Pre-flight Konflikt-Check (siehe Hold-back oben) bricht den Deploy ab, bevor lokale Änderungen still überschrieben werden.
 
 ---
 

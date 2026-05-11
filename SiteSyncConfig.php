@@ -17,6 +17,7 @@ class SiteSyncConfig extends ModuleConfig {
             'last_synced' => '',
             'webhook_active' => false,
             'webhook_secret' => '',
+            'webhook_held_back' => '',
             'auto_deploy_on_push' => 1,
             'protected_branches' => "live-stable\nmain\nproduction",
             'path_allowlist' => "templates/**\nmodules/**\nclasses/**\nready.php\ninit.php\nfinished.php\n*.php",
@@ -230,7 +231,7 @@ class SiteSyncConfig extends ModuleConfig {
         $inputfields->add($fs);
 
         // Hidden state fields (managed by the module, not the user)
-        foreach (['active_branch', 'last_commit_sha', 'last_synced', 'switch_history'] as $name) {
+        foreach (['active_branch', 'last_commit_sha', 'last_synced', 'switch_history', 'webhook_held_back'] as $name) {
             /** @var InputfieldHidden $f */
             $f = $this->wire('modules')->get('InputfieldHidden');
             $f->attr('name', $name);
