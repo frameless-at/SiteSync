@@ -842,18 +842,20 @@ class SiteSync extends Process {
 
         // Optional change lists (collapsed). Three columns: what changes,
         // what disappears, and what stays — so the user can audit each
-        // category before confirming. The "preserved" column is the
-        // tracked-sync safety net made explicit.
+        // category before confirming. Paths under modules/<Foo>/ are
+        // collapsed into a single <details> row per module so a manually
+        // installed module that contributes hundreds of preserved files
+        // doesn't drown the view (renderCompactedPaths handles that).
         if (!empty($preview['updates']) || !empty($preview['deletes']) || !empty($preview['protected'])) {
-            $listStyle = 'max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em';
+            $listStyle = 'max-height:24em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace';
             $out .= '<details style="margin:1em 0"><summary>' . $this->_('Show file list') . '</summary>';
             $out .= '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1.5em;margin-top:1em">';
             $out .= '<div><strong>' . $this->_('Updated') . ' (' . $preview['update_count'] . ')</strong>';
-            $out .= '<pre style="' . $listStyle . '">' . ($preview['update_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['updates']))) . '</pre></div>';
+            $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['updates']) . '</div></div>';
             $out .= '<div><strong>' . $this->_('Deleted') . ' (' . $preview['delete_count'] . ')</strong>';
-            $out .= '<pre style="' . $listStyle . '">' . ($preview['delete_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['deletes']))) . '</pre></div>';
+            $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['deletes']) . '</div></div>';
             $out .= '<div><strong>' . $this->_('Preserved') . ' (' . $preview['protected_count'] . ')</strong>';
-            $out .= '<pre style="' . $listStyle . '">' . ($preview['protected_count'] === 0 ? '–' : $sanitizer->entities(implode("\n", $preview['protected']))) . '</pre></div>';
+            $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['protected']) . '</div></div>';
             $out .= '</div></details>';
         }
 
@@ -976,6 +978,49 @@ class SiteSync extends Process {
     // =========================================================================
     // Helpers
     // =========================================================================
+
+    /**
+     * Render a list of /site/-relative paths as compact monospaced HTML.
+     * Paths under modules/<Foo>/ are collapsed into a per-module
+     * <details> block — native browser behavior shows just the summary
+     * row by default and reveals the full path list on click, so a
+     * preserved set of a few thousand files from a manually installed
+     * module doesn't drown the preview but is still inspectable.
+     *
+     * Returns "–" for an empty list. Output is already HTML-escaped.
+     */
+    protected function renderCompactedPaths(array $paths): string {
+        if (empty($paths)) return '–';
+        $sanitizer = $this->wire('sanitizer');
+
+        $flat = [];
+        $byModule = [];
+        foreach ($paths as $p) {
+            if (preg_match('#^modules/([^/]+)/#', $p, $m)) {
+                $byModule[$m[1]][] = $p;
+            } else {
+                $flat[] = $p;
+            }
+        }
+        ksort($byModule);
+
+        $out = '';
+        if (!empty($flat)) {
+            $out .= '<pre style="margin:0;background:transparent;font-size:inherit">'
+                  . $sanitizer->entities(implode("\n", $flat))
+                  . '</pre>';
+        }
+        foreach ($byModule as $name => $files) {
+            $label = sprintf('modules/%s/  (%d files)', $name, count($files));
+            $out .= '<details style="margin:.25em 0">'
+                  . '<summary style="cursor:pointer">' . $sanitizer->entities($label) . '</summary>'
+                  . '<pre style="margin:.25em 0 .5em 1.5em;background:transparent;font-size:inherit">'
+                  . $sanitizer->entities(implode("\n", $files))
+                  . '</pre>'
+                  . '</details>';
+        }
+        return $out;
+    }
 
     protected function getProtectedBranches(): array {
         $raw = (string)$this->protected_branches;
