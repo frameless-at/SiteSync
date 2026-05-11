@@ -17,7 +17,7 @@ Typical use cases:
 - **Shared hosting without shell access** – no `git` binary, no Composer build step. Everything runs over the GitHub REST API from PHP.
 - **One-click rollback for non-developers** – the live site can be returned to any prior commit through the admin UI, no git knowledge required on the operator's side.
 
-When SiteSync is *not* the right fit: deployments that need DB schema changes coordinated atomically with code (combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) in the post-deploy hook), n:n module-to-repo workflows (use [GitSync](https://github.com/frameless-at/gitsync)), or setups where multiple PW installations should mirror the same repository (SiteSync is strictly 1:1).
+When SiteSync is *not* the right fit: deployments that need DB schema changes coordinated atomically with code (combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) – see [Combining with RockMigrations](#combining-with-rockmigrations)), n:n module-to-repo workflows (use [GitSync](https://github.com/frameless-at/gitsync)), or setups where multiple PW installations should mirror the same repository (SiteSync is strictly 1:1).
 
 ## Features
 
@@ -173,15 +173,16 @@ In **Settings → Hooks & Snapshots**:
 
 The hook is included from inside a `Wire`-context closure. ProcessWire's bare API variables (`$modules`, `$pages`, etc.) are **not** in scope; use the functions API (`wire('modules')`, `pages()`, …) or `\ProcessWire\wire(…)`.
 
-### Example: post-deploy hook running RockMigrations
+### Combining with RockMigrations
 
-```php
-<?php namespace ProcessWire;
-// site/templates/_sitesync/post-deploy.php
-wire('modules')->get('RockMigrations')->migrateWatched();
-```
+For DB schema changes (fields, templates, roles), the typical pattern is RockMigrations with its config-migration files under `site/RockMigrations/{fields,templates,...}/`. Push the files, SiteSync syncs them, RockMigrations applies them on the next module refresh – no custom post-deploy hook needed.
 
-Configure the path `templates/_sitesync/post-deploy.php` in the Post-deploy hook field (paths in the configuration are relative to `/site/`).
+Two prerequisites:
+
+- Add `RockMigrations/**` to the SiteSync allowlist in **Settings → Path Filters** – the default allowlist does not cover that directory.
+- See the [RockMigrations docs](https://www.baumrock.com/en/processwire/modules/rockmigrations/docs/) for the file format. Imperative migrations in `site/migrate.php` are also supported and already covered by the default allowlist.
+
+Custom post-deploy hooks remain available for cases that don't fit this pattern (clearing external caches, pinging deployment monitors, etc.).
 
 ## Server permissions
 
@@ -223,7 +224,7 @@ If a switch leaves `/site/` in a broken state:
 
 ## Known limitations
 
-- DB content (field definitions, template definitions, page tree) lives in the database, not in the filesystem. SiteSync only syncs files. Use [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) or similar in parallel, sync the migration file with the rest of `/site/`, and let the post-deploy hook execute it.
+- DB content (field definitions, template definitions, page tree) lives in the database, not in the filesystem. SiteSync only syncs files. Combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) (or similar) and sync the migration files with the rest of `/site/` – see [Combining with RockMigrations](#combining-with-rockmigrations).
 - `site/assets/` (uploads, cache, sessions, logs) is excluded by default and not synced.
 - `site/config.php` is excluded so live DB credentials stay untouched.
 - No `git` binary is used. SiteSync talks to the GitHub REST API only – no SSH keys, no working copy on the server.
