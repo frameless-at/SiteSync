@@ -58,11 +58,20 @@ feature/*      ← manuelle Feature-Branches
 
 ## Architektur
 
-### Eigenständig, keine Dependency auf GitSync
+### Eigenständig, keine harte Dependency auf GitSync
 - `'requires' => 'ProcessWire>=3.0.0'` – kein GitSync.
-- Beide Module nebeneinander installierbar, ohne Konflikte und ohne Cross-References zur Laufzeit.
-- Eigener Webhook-Endpoint (`/sitesync-webhook/`), eigene Permission (`sitesync`), eigene Konfig, eigener GitHub-Token.
-- Wer GitSync parallel betreibt, trägt den GitHub-Token in beide Module ein — Doppelpflege ist akzeptiert, dafür gibt es keine versteckte Kopplung.
+- Beide Module nebeneinander installierbar, ohne Konflikte.
+- Eigener Webhook-Endpoint (`/sitesync-webhook/`), eigene Permission (`sitesync`), eigene Konfig.
+
+### Optionaler GitSync-Token-Fallback (Soft-Integration)
+SiteSync betreibt einen **eigenen** `github_token`. Da ein Anwender mit installiertem GitSync den gleichen Token oft schon dort hinterlegt hat, gibt es einen **opt-in** Fallback:
+
+- Konfig-Feld `use_gitsync_token` (bool, default `false`).
+- Wenn aktiviert UND `GitSync` ist installiert UND hat einen `github_token` → SiteSync verwendet diesen Token zur Laufzeit.
+- Eigenes `github_token` bleibt vorhanden und bleibt Vorrang, sofern gesetzt; der Fallback greift nur, wenn das eigene Feld leer ist oder explizit deaktiviert wurde.
+- UI im Konfig-Formular: Checkbox sichtbar nur, wenn GitSync installiert ist; sonst ein dezenter Hinweis. Im Admin-Banner („No GitHub token configured") wird der resolved Token herangezogen, nicht nur das eigene Feld.
+
+Begründung: Eigenständigkeit bleibt der Default (Modul ohne GitSync uneingeschränkt nutzbar), aber bei Co-Installation wird die UX-Hürde „Token doppelt eintragen" vermieden. Die Soft-Dependency ist explizit, opt-in und auf Token-Lesen begrenzt — kein Code-Pfad in SiteSync verlangt GitSync zur Laufzeit.
 
 ### GitHub-Client wiederverwenden
 **Strategie: Option A (Datei kopieren, umbenennen).**
@@ -113,6 +122,7 @@ SiteSync/
 | Feld | Typ | Default | Zweck |
 |---|---|---|---|
 | `github_token` | text | `''` | GitHub Personal Access Token (fine-grained, read Contents). |
+| `use_gitsync_token` | bool | `false` | Wenn aktiv und GitSync installiert: dessen `github_token` als Fallback verwenden, falls eigener leer. |
 | `repo_url` | text | `''` | GitHub-Repo-URL (`https://github.com/owner/repo`). |
 | `active_branch` | text | `''` | Aktuell deployter Branch. Wird durch Switch-Aktion gesetzt. |
 | `webhook_secret` | text | `''` | HMAC-Secret für Webhook (auto-generiert beim Install). |
@@ -284,6 +294,9 @@ Tabelle mit allen Branches, Spalten:
 - [ ] Pre/Post-Deploy-Hooks.
 - [ ] Rate-Limit-Anzeige.
 - [ ] README, Screenshots.
+
+### Phase 5 – Deferred UX
+- [ ] Token-Feld bei aktiver `use_gitsync_token`-Checkbox UND gefülltem `github_token` per zuverlässigem Mechanismus ausblenden (PW-`showIf` wertet Password-Inputs auf Initial-Render nicht zuverlässig aus; Lösung wahrscheinlich ein eigenes JS-Snippet, das auf Input-Events des Passwortfeldes lauscht und die Checkbox-Sichtbarkeit per `pwInit`/`Inputfields.toggleField` direkt steuert).
 
 **Gesamt: ~5–6 Tage MVP.** Engine-Logik und UI-Pattern aus GitSync sparen ~60% der Arbeit.
 
