@@ -314,7 +314,12 @@ class SiteSyncGitHub {
         $response = $this->apiRequest($url);
 
         if (!empty($response['truncated'])) {
-            throw new SiteSyncException("Repository tree is too large for differential sync. Use full sync instead.");
+            throw new SiteSyncException(
+                'Repository tree truncated by GitHub (>100k entries). SiteSync cannot deploy '
+                . 'on a partial tree. Reduce the repository size by tightening path_allowlist, '
+                . 'or by moving large directories (uploads, build artefacts, vendored assets, '
+                . 'generated files) out of the deploy repo and into .gitignore.'
+            );
         }
 
         $files = [];
@@ -353,7 +358,12 @@ class SiteSyncGitHub {
         $response = $this->apiRequest($url);
 
         if (!empty($response['truncated'])) {
-            throw new SiteSyncException("Repository tree is too large for differential sync.");
+            throw new SiteSyncException(
+                'Repository tree truncated by GitHub (>100k entries). SiteSync cannot deploy '
+                . 'on a partial tree. Reduce the repository size by tightening path_allowlist, '
+                . 'or by moving large directories (uploads, build artefacts, vendored assets, '
+                . 'generated files) out of the deploy repo and into .gitignore.'
+            );
         }
 
         $files = [];

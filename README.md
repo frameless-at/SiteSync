@@ -6,19 +6,22 @@ SiteSync maps one ProcessWire installation to one GitHub repository (1:1). The a
 
 ## Features
 
-- **Atomic branch switching** with file-level diff — only changed blobs travel.
+- **Atomic branch switching** with file-level diff – only changed blobs travel.
 - **Switch preview** showing exactly which files would be updated, deleted, or preserved, plus any local modifications at risk.
-- **Tracked sync, not strict mirror** — only files SiteSync has actually written are eligible for deletion. Hand-installed modules, hand-written templates, and third-party additions stay untouched.
+- **Tracked sync, not strict mirror** – only files SiteSync has actually written are eligible for deletion. Hand-installed modules, hand-written templates, and third-party additions stay untouched.
 - **Pre-deploy snapshots** as tar.gz of `templates/`, `modules/`, `classes/`, with configurable retention and one-click restore.
 - **Switch history** with rollback to any prior state via exact-commit SHA pinning.
 - **Webhook endpoint** for auto-deploy on push, with conflict detection that refuses to overwrite local edits silently.
-- **Hardcoded protection list** (PW-bootstrap files, secret-bearing files, SiteSync itself) — never touched, regardless of user config.
-- **Destructive-deploy guard** — refuses a deploy that would wipe more than half of `/site/` or delete files without adding any.
+- **Hardcoded protection list** (PW-bootstrap files, secret-bearing files, SiteSync itself) – never touched, regardless of user config.
+- **Symlink-safe** – symlinks in `/site/` and git symlink entries in the repository are skipped at both ends. SiteSync never replaces a symlink with a regular file.
+- **Destructive-deploy guard** – refuses a deploy that would wipe more than half of `/site/` or delete files without adding any.
+- **Pre-flight permission check** – aborts before mutation with the full list of unwritable target directories, their mode/owner/group, and the PHP user.
+- **Optional GitSync token reuse** – when the [GitSync](https://github.com/frameless-at/gitsync) sister module is installed, SiteSync can reuse its GitHub token instead of duplicating it.
 
 ## Requirements
 
 - ProcessWire 3.0+
-- PHP 7.4+ with `curl` and `phar` extensions
+- PHP 8.0+ with `curl` and `phar` extensions
 - GitHub Personal Access Token with `Contents: read` scope for the configured repository (optional for public repos, required for private repos and for higher API rate limits)
 - `/site/` writable by the PHP process
 
@@ -26,7 +29,7 @@ SiteSync maps one ProcessWire installation to one GitHub repository (1:1). The a
 
 1. Copy the `SiteSync/` directory into `/site/modules/`.
 2. In the ProcessWire admin: **Modules → Refresh → Install SiteSync**.
-3. Webhook secret and API secret are generated automatically on install.
+3. The webhook HMAC secret is generated automatically on install.
 
 The module exposes its main page at **Setup → SiteSync**.
 
@@ -34,19 +37,23 @@ The module exposes its main page at **Setup → SiteSync**.
 
 1. Open **Setup → SiteSync** and click **Settings** in the header action bar.
 2. Fill in:
-   - **GitHub Personal Access Token** — create a fine-grained token at GitHub → Settings → Developer settings → Personal access tokens. Grant **Contents: read** on the deploy repository.
-   - **Repository URL** — e.g. `https://github.com/owner/repo`.
+   - **GitHub Personal Access Token** – create a fine-grained token at GitHub → Settings → Developer settings → Personal access tokens. Grant **Contents: read** on the deploy repository.
+   - **Repository URL** – e.g. `https://github.com/owner/repo`.
 3. Save.
 
 The full configuration form covers GitHub connection, webhook, branch protection, path filters, and hooks. Sensible defaults apply on install.
+
+### Reusing a token from GitSync
+
+If [GitSync](https://github.com/frameless-at/gitsync) is also installed on the site, the GitHub Connection fieldset shows a **Use GitSync token** checkbox. Enable it to skip maintaining the same Personal Access Token in two modules. SiteSync's own token (when set) always takes precedence; the fallback only fires when the SiteSync token field is empty.
 
 ## Usage
 
 ### Switching to a branch
 
-1. **Setup → SiteSync** lists every branch in the repository with its latest commit, date, status, and a **Switch** action.
-2. Click **Switch** on the target branch. The preview page shows the diff summary in a definition list (target commit, repository subpath, files to update, files to delete, files preserved, local changes at risk) plus three collapsible file trees.
-3. Click **Confirm switch** to apply the change. SiteSync takes a snapshot, writes the new files atomically via `tmp + rename`, deletes ones no longer in the branch (only those it manages), refreshes the module cache, and redirects back to the overview.
+1. **Setup → SiteSync** lists every branch in the repository with its latest commit (SHA + first line of the commit message), date, status, and a **Switch** action.
+2. Click **Switch** on the target branch. The preview page shows the diff summary in a definition list (target commit, repository subpath, files to update, files to delete, files preserved, local changes at risk, snapshot status) plus a collapsible change list with three sections (Updated / Deleted / Preserved). When tracked files have local modifications, an inline warning panel lists the affected paths above the Confirm button.
+3. Click **Confirm switch** to apply the change. SiteSync takes a snapshot, writes the new files atomically via `tmp + rename` (preserving each existing file's permissions), deletes ones no longer in the branch (only those it manages), refreshes the module cache, and redirects back to the overview.
 
 ### Syncing the active branch
 
@@ -54,11 +61,15 @@ When new commits land on the currently active branch, the status badge changes t
 
 ### Rolling back
 
-The **Recent deploys** table at the bottom of the page shows the switch history. Every row except the live one has a **Rollback** action that returns `/site/` exactly to that state via a deploy pinned to the recorded commit SHA.
+The **Recent deploys** table at the bottom of the page shows the switch history (the most recent 10 entries; up to 50 are persisted). Every row except the live one has a **Rollback** action that returns `/site/` to the state recorded by that entry, via a deploy pinned to the recorded commit SHA.
 
 ### Restoring from a snapshot
 
-The very first deploy row gets a **Restore snapshot** action while its pre-deploy snapshot is still on disk. This extracts the tar.gz back into `/site/` and rebuilds the managed-files set from the restored contents — useful as a last-resort recovery, e.g. when the source branch has been force-pushed away or GitHub is unreachable.
+When the live state still matches the very first deploy (the `(initial)` row in the history) and its pre-deploy snapshot is still on disk, that row gets a **Restore snapshot** action. It extracts the tar.gz back into `/site/` and rebuilds the managed-files set from the restored contents, so the next preview won't flag every restored path as a local conflict.
+
+Once you've switched to another branch or commit, the (initial) row is no longer the current state, and the UI no longer offers a one-click restore. In that case use the manual shell recovery described under [Recovery](#recovery).
+
+The bottom of the admin page also shows the remaining GitHub API rate limit and when it resets, so you can tell a token problem from a transient quota problem at a glance.
 
 ## Webhook setup
 
@@ -79,7 +90,7 @@ If a webhook delivery would overwrite a tracked file that has been edited direct
 
 - HTTP 409 is returned to GitHub. The failed delivery is visible in the GitHub webhook overview.
 - A red warning banner appears on the SiteSync admin page listing the affected files.
-- The banner clears automatically after the next successful deploy — typically after the user pushes the local change and GitHub re-delivers, or after a manual Sync now resolves the situation.
+- The banner clears automatically after the next successful deploy – typically after the user pushes the local change and GitHub re-delivers, or after a manual Sync now resolves the situation.
 
 This prevents a hotfix applied directly on the server from being silently wiped by a later push.
 
@@ -87,8 +98,8 @@ This prevents a hotfix applied directly on the server from being silently wiped 
 
 Two glob-pattern lists in the module config determine which files are in scope:
 
-- **Allowlist** — a file is eligible if it matches at least one pattern.
-- **Denylist** — a file matching here is always excluded, regardless of the allowlist.
+- **Allowlist** – a file is eligible if it matches at least one pattern.
+- **Denylist** – a file matching here is always excluded, regardless of the allowlist.
 
 **Default allowlist:**
 
@@ -120,15 +131,17 @@ templates/admin.php
 **Always protected** (hardcoded, cannot be disabled):
 
 - PW bootstrap: `templates/admin.php`, `config.php`, `config-dev.php`, `.htaccess`, `install.php`
-- Secrets: `.env`, `.htpasswd`, anything matching `.env.*`
-- SiteSync itself: `modules/SiteSync/`
+- Secrets: `.env`, `.htpasswd`, plus any file whose basename starts with `.env.` (covers `.env.local`, `.env.production`, etc.)
+- SiteSync itself: anything under `modules/SiteSync/`
+
+Symlinks in `/site/` and entries with the git symlink mode (`120000`) in the repository tree are skipped on both sides. SiteSync neither hashes the link target nor schedules the link itself for deletion, and refuses to overwrite a local symlink with a regular file from the branch.
 
 ## Tracked vs. mirror sync
 
 SiteSync is **not** a strict mirror. It persists a per-installation tracking set at `site/assets/cache/SiteSync/managed-files.json` that records every path SiteSync has actually written, plus the blob SHA from the most recent deploy. Deletion rules:
 
 - A local file is only scheduled for deletion if it is **in the managed set** AND **no longer in the branch**.
-- Files SiteSync has never written — manually installed PW modules, files created by third-party modules, hand-written templates that never went through a deploy — stay **unmanaged** indefinitely and are never deleted.
+- Files SiteSync has never written – manually installed PW modules, files created by third-party modules, hand-written templates that never went through a deploy – stay **unmanaged** indefinitely and are never deleted.
 
 The **Files preserved** column in the switch preview makes this explicit: every file listed there is safe through the deploy.
 
@@ -140,49 +153,51 @@ For every tracked file scheduled for update, SiteSync compares the local blob SH
 
 In **Settings → Hooks & Snapshots**:
 
-- **Pre-deploy hook** — PHP file (path relative to `/site/`) executed before any file mutation. A failing pre-hook aborts the deploy before any file is touched. Use for DB backups, activating maintenance mode, etc.
-- **Post-deploy hook** — executed after the deploy. A failing post-hook is logged but does not fail the deploy itself (all file mutations have already succeeded). Typical use: trigger RockMigrations, clear external caches (Cloudflare, Redis), restart queue workers.
+- **Pre-deploy hook** – PHP file (path relative to `/site/`) executed before any file mutation. A failing pre-hook aborts the deploy before any file is touched. Use for DB backups, activating maintenance mode, etc.
+- **Post-deploy hook** – executed after the deploy. A failing post-hook is logged but does not fail the deploy itself (all file mutations have already succeeded). Typical use: trigger RockMigrations, clear external caches (Cloudflare, Redis), restart queue workers.
+
+The hook is included from inside a `Wire`-context closure. ProcessWire's bare API variables (`$modules`, `$pages`, etc.) are **not** in scope; use the functions API (`wire('modules')`, `pages()`, …) or `\ProcessWire\wire(…)`.
 
 ### Example: post-deploy hook running RockMigrations
 
 ```php
-<?php // site/templates/_sitesync/post-deploy.php
-namespace ProcessWire;
-$modules->get('RockMigrations')->migrateWatched();
+<?php namespace ProcessWire;
+// site/templates/_sitesync/post-deploy.php
+wire('modules')->get('RockMigrations')->migrateWatched();
 ```
 
-Configure the path `templates/_sitesync/post-deploy.php` in the Post-deploy hook field.
+Configure the path `templates/_sitesync/post-deploy.php` in the Post-deploy hook field (paths in the configuration are relative to `/site/`).
 
 ## Server permissions
 
-The most common deploy failure is a directory in `/site/` that the PHP process cannot write to. SiteSync runs a pre-flight check and refuses to start a deploy with a clear list of the affected directories, their mode/owner/group, and the PHP user it ran as.
+The most common deploy failure is a directory in `/site/` that the PHP process cannot write to. Before the first byte is written, SiteSync walks every target directory and refuses the deploy with a combined error listing each unwritable path, its mode and owner/group, and the PHP user the deploy ran as – so the operator can fix the cause in one round-trip.
 
 Typical fix on the server:
 
 ```sh
-find site -type d -exec chmod 0775 {} +
-find site -type f -exec chmod 0664 {} +
+find site -type d -exec chmod 0770 {} +
+find site -type f -exec chmod 0660 {} +
 ```
 
 To make these defaults stick when ProcessWire creates new files itself, add to `site/config.php`:
 
 ```php
-$config->chmodDir  = '0775';
-$config->chmodFile = '0664';
+$config->chmodDir  = '0770';
+$config->chmodFile = '0660';
 ```
 
-If owners differ across files (often after FTP uploads as a different user), correcting the ownership requires shell access on the server or a support ticket with the hosting provider.
+SiteSync preserves the existing permissions of any file it overwrites (and falls back to `$config->chmodFile` for brand-new files). It never changes ownership – correcting owner mismatches (often the result of FTP uploads as a different user) requires shell access on the server or a support ticket with the hosting provider.
 
 ## Branch discipline (recommended)
 
-The module assumes a workflow where the actively deployed branch (typically `live-stable` or `main`) is treated as protected, and changes flow in via pull requests from feature branches (e.g. `claude/<task>`, `feature/<name>`). Branch protection rules on the GitHub side are a strong prerequisite — SiteSync trusts them.
+The module assumes a workflow where the actively deployed branch (typically `live-stable` or `main`) is treated as protected, and changes flow in via pull requests from feature branches (e.g. `claude/<task>`, `feature/<name>`). Branch protection rules on the GitHub side are a strong prerequisite – SiteSync trusts them.
 
 ## Recovery
 
 If a switch leaves `/site/` in a broken state:
 
-1. **Rollback** to the previous entry in the switch history. The per-row action restores the exact commit that was active before.
-2. **Restore snapshot** of the pre-deploy state from the snapshots directory. The latest snapshot is reachable via the **Restore snapshot** link on the initial deploy entry, or manually on the shell:
+1. **Rollback** to a previous entry in the switch history. The per-row action restores the exact commit recorded for that entry.
+2. **Restore snapshot** of the pre-deploy state. The UI exposes this as a one-click action only while the live state still matches the very first deploy (see [Restoring from a snapshot](#restoring-from-a-snapshot)). In all other cases, restore from the snapshot directory on the shell:
 
    ```sh
    cd site/assets/cache/SiteSync/snapshots/
@@ -196,9 +211,9 @@ If a switch leaves `/site/` in a broken state:
 - DB content (field definitions, template definitions, page tree) lives in the database, not in the filesystem. SiteSync only syncs files. Use [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) or similar in parallel, sync the migration file with the rest of `/site/`, and let the post-deploy hook execute it.
 - `site/assets/` (uploads, cache, sessions, logs) is excluded by default and not synced.
 - `site/config.php` is excluded so live DB credentials stay untouched.
-- No `git` binary is used. SiteSync talks to the GitHub REST API only — no SSH keys, no working copy on the server.
-- GitHub Tree API caps recursive listings at 100 k files. Tree-truncated responses abort the deploy with a clear error.
+- No `git` binary is used. SiteSync talks to the GitHub REST API only – no SSH keys, no working copy on the server.
+- GitHub Tree API caps recursive listings at 100 k files. Tree-truncated responses abort the deploy instead of producing a partial sync.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT – see [LICENSE](LICENSE).
