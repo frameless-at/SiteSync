@@ -17,6 +17,8 @@ class SiteSyncConfig extends ModuleConfig {
             'last_synced' => '',
             'webhook_active' => false,
             'webhook_secret' => '',
+            'api_secret' => '',
+            'api_history' => '[]',
             'auto_deploy_on_push' => 1,
             'protected_branches' => "live-stable\nmain\nproduction",
             'path_allowlist' => "templates/**\nmodules/**\nclasses/**\nready.php\ninit.php\nfinished.php\n*.php",
@@ -130,6 +132,38 @@ class SiteSyncConfig extends ModuleConfig {
         $inputfields->add($fs);
 
         // ---------------------------------------------------------------
+        // Fieldset: Schema API
+        // ---------------------------------------------------------------
+        /** @var InputfieldFieldset $fs */
+        $fs = $this->wire('modules')->get('InputfieldFieldset');
+        $fs->label = $this->_('Schema API');
+        $fs->icon = 'plug';
+        $fs->collapsed = Inputfield::collapsedYes;
+
+        /** @var InputfieldText $f */
+        $f = $this->wire('modules')->get('InputfieldText');
+        $f->attr('name', 'api_secret');
+        $f->label = $this->_('API Secret');
+        $f->description = $this->_('HMAC secret used to authenticate Schema-API requests (POST /sitesync-api/). Auto-generated on install. Treat like a credential — anyone with this value can create, update or delete fields, templates and pages on this installation.');
+        $f->notes = $this->_('Re-generate via: openssl rand -hex 32. Empty disables the API endpoint entirely.');
+        $f->columnWidth = 100;
+        $fs->add($f);
+
+        $apiUrl = rtrim($this->wire('config')->urls->httpRoot, '/') . '/sitesync-api/';
+
+        /** @var InputfieldMarkup $f */
+        $f = $this->wire('modules')->get('InputfieldMarkup');
+        $f->label = $this->_('API Endpoint');
+        $f->description = $this->_('POST JSON to this URL with header X-SiteSync-Signature-256: sha256=<hmac>. Body: {"action": "<name>", "params": {...}}. See SITESYNC_CONCEPT.md "Schema-API" for the action set.');
+        $f->value = '<code style="font-size:14px;padding:8px 12px;background:#f5f5f5;border:1px solid #ddd;display:inline-block;border-radius:3px">'
+            . $this->wire('sanitizer')->entities($apiUrl)
+            . '</code>';
+        $f->columnWidth = 100;
+        $fs->add($f);
+
+        $inputfields->add($fs);
+
+        // ---------------------------------------------------------------
         // Fieldset: Branch Protection
         // ---------------------------------------------------------------
         /** @var InputfieldFieldset $fs */
@@ -230,7 +264,7 @@ class SiteSyncConfig extends ModuleConfig {
         $inputfields->add($fs);
 
         // Hidden state fields (managed by the module, not the user)
-        foreach (['active_branch', 'last_commit_sha', 'last_synced', 'switch_history'] as $name) {
+        foreach (['active_branch', 'last_commit_sha', 'last_synced', 'switch_history', 'api_history'] as $name) {
             /** @var InputfieldHidden $f */
             $f = $this->wire('modules')->get('InputfieldHidden');
             $f->attr('name', $name);

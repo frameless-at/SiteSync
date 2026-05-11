@@ -215,6 +215,60 @@ Kopiert aus GitSync (`GitSync.module.php:194-319`), aber:
 
 ---
 
+## Schema-API (für AI-Agent-gestützte Entwicklung)
+
+### Vision
+Damit ein AI-Agent (z. B. Claude über Claude Code oder einen MCP-Server) Anweisungen wie „Lege ein Bildfeld an und weise es allen Templates zu" direkt umsetzen kann, ergänzt SiteSync den reinen Filesystem-Sync um eine **strukturierte HTTP-API**, über die definierte Schema-Operationen auf der laufenden PW-Installation ausgeführt werden. Damit ist die Lücke zwischen Code-Sync (Filesystem-Branch-Switch) und Schema-Operationen (Felder, Templates, Seiten in der DB) geschlossen, ohne dass für jede Aktion eine Migrationsdatei erzeugt und committet werden muss.
+
+### Endpoint: `/sitesync-api/`
+- POST mit JSON-Body `{ "action": "<name>", "params": { ... } }`.
+- Authentifizierung über HMAC-SHA256 im Header `X-SiteSync-Signature-256: sha256=<hex>` mit dem konfigurierten `api_secret`. Eigenes Secret, getrennt vom Webhook-Secret, damit Vertrauensgrade unabhängig sind.
+- Antwort: JSON `{ "ok": true, "result": { ... } }` oder `{ "ok": false, "error": { "code": "<slug>", "message": "..." } }`.
+- HTTP 403 bei fehlender/ungültiger Signatur, 400 bei ungültigem Payload, 422 bei Validierungsfehler einer Aktion, 500 bei unerwarteter Exception.
+
+### Action-Set (MVP)
+Strukturierte Operationen mit Whitelist-Charakter — kein generisches `eval`-Endpunkt, weil der Sicherheitsraum eines AI-Agenten bewusst eingegrenzt sein soll.
+
+| Action               | Pflicht-Parameter                                 | Optional                                 | Beschreibung |
+|---|---|---|---|
+| `field.create`       | `name`, `type`                                    | `label`, `description`, `tags`, `settings` | Neues Feld anlegen. `type` ist die PW-Fieldtype-Klasse (z. B. `FieldtypeImage`). |
+| `field.update`       | `name`                                            | `label`, `description`, `tags`, `settings` | Bestehende Felddaten ändern. |
+| `field.delete`       | `name`                                            | `force` (default `false`)                 | Löschen. Schlägt fehl, wenn Templates noch zuweisen — außer `force=true`. |
+| `field.assign`       | `field`, `templates` (Array von Template-Namen oder `"*"` für alle) | `position` (Zahl oder Feldname `after_x`) | Feld einem oder mehreren Templates zuweisen. |
+| `field.unassign`     | `field`, `templates`                              | —                                        | Feld aus Templates entfernen. |
+| `template.create`    | `name`                                            | `label`, `fields` (Array), `parentTemplate`, `settings` | Template anlegen, optional mit initialer Feld-Zuweisung. |
+| `template.update`    | `name`                                            | `label`, `settings`                      | Template-Properties ändern. |
+| `template.delete`    | `name`                                            | `force` (default `false`)                 | Löschen. Schlägt fehl, wenn Seiten dieses Templates existieren — außer `force=true`. |
+| `page.create`        | `parent` (Pfad oder ID), `template`, `name`       | `title`, `fields` (assoz. Array)         | Seite anlegen, optional mit Feldwerten. |
+| `page.update`        | `id` ODER `selector`                              | `fields` (assoz. Array)                  | Eine oder mehrere Seiten patchen. |
+
+### Validierung
+- Jede Aktion hat ein dediziertes Validierungs-Set (Pflichtfelder, Typen, erlaubte Werte).
+- Schema-bezogene Operationen (`field.create`, `template.delete` etc.) prüfen Vor-/Nachbedingungen (kein doppelter Feldname, keine zerstörerischen Löschungen ohne `force`).
+- Path-Traversal-/Selector-Sicherheit für Pfade und Selektoren.
+
+### Audit + History
+- Jede erfolgreich ausgeführte API-Aktion wird in einer eigenen Schema-History (analog zur Switch-History) protokolliert: Zeitstempel, Aktion, Parameter (gekürzt), Ergebnis-IDs, Quelle (`api`).
+- Logging in `sitesync.txt` mit Aktion + Parameter-Hash für Korrelation.
+- Sichtbar im Admin als zweite Tabelle „Recent schema operations" unterhalb der Recent-Deploys-Tabelle.
+
+### Schema-Snapshot (Phase 2 der API)
+- Vor schreibenden Operationen optional Snapshot der betroffenen Felder/Templates als JSON-Dump in den Snapshot-Tarball (oder als eigenständige Datei `schema-<timestamp>.json`).
+- Rollback einer Schema-Aktion durch Wiederherstellung dieses JSON-Dumps.
+- Erste Iteration ohne Snapshot — kommt nach dem MVP, wenn die Aktionen sich stabil verhalten.
+
+### Sicherheit
+- API-Secret wird beim Install automatisch generiert (`bin2hex(random_bytes(32))`) — gleicher Mechanismus wie das Webhook-Secret.
+- Secret im Admin-Modal „API Credentials" einsehbar und kopierbar (analog Webhook-Credentials).
+- Rate-Limit identisch wie beim Webhook (per Aktions-Klasse, nicht global).
+- Aktionen, die Massen-Schreibvorgänge auslösen können (`page.update` mit weitem Selector, `field.assign` mit `"*"`), warnen bei Treffer-Anzahl > N und erfordern explizites `confirm: true` im Payload.
+
+### MCP-Server (separater Schritt, kein SiteSync-Code)
+- Ein MCP-Server (eigenes Repository) übersetzt diese HTTP-API in MCP-Tools, die Claude Code oder andere LLM-Clients aufrufen können (`pw_create_field`, `pw_assign_field_to_templates`, ...).
+- SiteSync stellt nur die HTTP-API; die Brücke zum LLM-Werkzeuglayer ist sauber getrennt.
+
+---
+
 ## Sicherheit
 
 ### Übernommen aus GitSync

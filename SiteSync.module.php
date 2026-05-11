@@ -4,6 +4,7 @@ namespace ProcessWire;
 
 require_once __DIR__ . '/SiteSyncGitHub.php';
 require_once __DIR__ . '/SiteSyncDeploy.php';
+require_once __DIR__ . '/SiteSyncApi.php';
 
 /**
  * SiteSync – Branch-based deployment of /site/ via GitHub.
@@ -19,6 +20,8 @@ require_once __DIR__ . '/SiteSyncDeploy.php';
  * @property string $last_synced
  * @property int    $webhook_active
  * @property string $webhook_secret
+ * @property string $api_secret
+ * @property string $api_history
  * @property int    $auto_deploy_on_push
  * @property string $protected_branches
  * @property string $path_allowlist
@@ -122,6 +125,9 @@ class SiteSync extends Process {
         parent::init();
         if (!empty($this->webhook_secret)) {
             $this->checkWebhookRequest();
+        }
+        if (!empty($this->api_secret)) {
+            $this->checkApiRequest();
         }
     }
 
@@ -312,6 +318,146 @@ class SiteSync extends Process {
     }
 
     // =========================================================================
+    // Schema-API endpoint
+    // =========================================================================
+
+    /**
+     * Match the request path against /sitesync-api/ and hand off to the
+     * payload handler. Runs before PW page routing so we can answer with
+     * raw JSON and exit cleanly. Mirrors checkWebhookRequest().
+     */
+    protected function checkApiRequest(): void {
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+        if ($path === null) return;
+        $path = rtrim($path, '/') . '/';
+        $expected = rtrim($this->wire('config')->urls->root, '/') . '/sitesync-api/';
+        if ($path !== $expected) return;
+
+        $this->handleApiRequest();
+        exit;
+    }
+
+    /**
+     * Verify the API request, dispatch to SiteSyncApi, persist a history
+     * entry on success. Always replies with JSON. Never throws – validation
+     * issues become HTTP 422, internal failures HTTP 500.
+     */
+    protected function handleApiRequest(): void {
+        $log = $this->wire('log');
+        header('Content-Type: application/json');
+
+        if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+            http_response_code(405);
+            header('Allow: POST');
+            echo json_encode(['ok' => false, 'error' => ['code' => 'method_not_allowed', 'message' => 'POST required']]);
+            return;
+        }
+
+        $signatureHeader = $_SERVER['HTTP_X_SITESYNC_SIGNATURE_256'] ?? '';
+        if (empty($signatureHeader)) {
+            http_response_code(403);
+            $log->save('sitesync', '[api] Rejected: missing X-SiteSync-Signature-256 header');
+            echo json_encode(['ok' => false, 'error' => ['code' => 'missing_signature', 'message' => 'X-SiteSync-Signature-256 header required']]);
+            return;
+        }
+
+        $payload = file_get_contents('php://input');
+        if (empty($payload)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => ['code' => 'empty_payload', 'message' => 'Empty body']]);
+            return;
+        }
+
+        $expectedSig = 'sha256=' . hash_hmac('sha256', $payload, $this->api_secret);
+        if (!hash_equals($expectedSig, $signatureHeader)) {
+            http_response_code(403);
+            $log->save('sitesync', '[api] Rejected: invalid HMAC signature');
+            echo json_encode(['ok' => false, 'error' => ['code' => 'invalid_signature', 'message' => 'HMAC verification failed']]);
+            return;
+        }
+
+        $data = json_decode($payload, true);
+        if (!is_array($data)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => ['code' => 'invalid_json', 'message' => 'Body must be a JSON object']]);
+            return;
+        }
+
+        $action = isset($data['action']) ? (string)$data['action'] : '';
+        $params = isset($data['params']) && is_array($data['params']) ? $data['params'] : [];
+        if ($action === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => ['code' => 'missing_action', 'message' => '"action" is required']]);
+            return;
+        }
+
+        try {
+            $api = new SiteSyncApi($this);
+            $result = $api->dispatch($action, $params);
+            $this->recordApiHistory($action, $params, $result, 'ok');
+            $log->save('sitesync', "[api] {$action} OK");
+            http_response_code(200);
+            echo json_encode(['ok' => true, 'result' => $result]);
+        } catch (SiteSyncException $e) {
+            $this->recordApiHistory($action, $params, ['error' => $e->getMessage()], 'invalid');
+            http_response_code(422);
+            $log->save('sitesync', "[api] {$action} REFUSED: " . $e->getMessage());
+            echo json_encode(['ok' => false, 'error' => ['code' => 'invalid', 'message' => $e->getMessage()]]);
+        } catch (\Throwable $e) {
+            $this->recordApiHistory($action, $params, ['error' => $e->getMessage()], 'error');
+            http_response_code(500);
+            $log->save('sitesync', "[api] {$action} EXCEPTION: " . $e->getMessage());
+            echo json_encode(['ok' => false, 'error' => ['code' => 'internal', 'message' => $e->getMessage()]]);
+        }
+    }
+
+    /**
+     * Append a row to the rolling api_history list (last 100 entries kept).
+     * Re-uses the merge-then-save pattern so the rest of the module config
+     * survives the write.
+     */
+    protected function recordApiHistory(string $action, array $params, array $result, string $status): void {
+        $modules = $this->wire('modules');
+        $history = json_decode($this->api_history ?: '[]', true);
+        if (!is_array($history)) $history = [];
+
+        $history[] = [
+            'timestamp' => date('c'),
+            'action'    => $action,
+            'params'    => $this->compactApiParams($params),
+            'status'    => $status,
+            'result'    => $result,
+        ];
+        if (count($history) > 100) {
+            $history = array_slice($history, -100);
+        }
+
+        $current = $modules->getConfig($this);
+        $modules->saveConfig($this, array_merge($current, [
+            'api_history' => json_encode($history),
+        ]));
+    }
+
+    /**
+     * Trim oversized values inside params before persisting them so the
+     * api_history record does not balloon when an action moves a long
+     * markup or RTE payload through page.update.
+     */
+    protected function compactApiParams(array $params): array {
+        $out = [];
+        foreach ($params as $k => $v) {
+            if (is_string($v) && strlen($v) > 200) {
+                $out[$k] = substr($v, 0, 200) . '…(truncated)';
+            } elseif (is_array($v)) {
+                $out[$k] = $this->compactApiParams($v);
+            } else {
+                $out[$k] = $v;
+            }
+        }
+        return $out;
+    }
+
+    // =========================================================================
     // Admin: main page (Status + Branches + Switch history)
     // =========================================================================
 
@@ -462,15 +608,52 @@ class SiteSync extends Process {
         $modalContent .= $this->_('Content type: application/json — Events: Just the push event');
         $modalContent .= '</div>';
 
+        // Schema-API credentials modal content
+        $apiUrl = rtrim($this->wire('config')->urls->httpRoot, '/') . '/sitesync-api/';
+        $apiModalContent  = '';
+        if (empty($this->api_secret)) {
+            $apiModalContent .= '<div class="uk-alert uk-alert-warning">'
+                . '<i class="fa fa-exclamation-triangle"></i> '
+                . sprintf(
+                    $this->_('No API secret configured. %sSet one in the module settings%s first – the endpoint is disabled until then.'),
+                    "<a href='{$configUrl}'>", '</a>'
+                )
+                . '</div>';
+        }
+        $apiModalContent .= '<div class="uk-margin">';
+        $apiModalContent .= '<label class="uk-form-label">' . $this->_('Endpoint URL') . '</label>';
+        $apiModalContent .= '<input type="text" class="uk-input uk-form-width-1-1" readonly value="' . $sanitizer->entities($apiUrl) . '" onclick="this.select()" style="font-family:monospace">';
+        $apiModalContent .= '</div>';
+        if (!empty($this->api_secret)) {
+            $apiModalContent .= '<div class="uk-margin">';
+            $apiModalContent .= '<label class="uk-form-label">' . $this->_('Secret') . '</label>';
+            $apiModalContent .= '<input type="text" class="uk-input uk-form-width-1-1" readonly value="' . $sanitizer->entities($this->api_secret) . '" onclick="this.select()" style="font-family:monospace">';
+            $apiModalContent .= '</div>';
+        }
+        $apiModalContent .= '<div class="uk-margin uk-text-small uk-text-muted">';
+        $apiModalContent .= $this->_('POST JSON to the endpoint with header')
+            . ' <code>X-SiteSync-Signature-256: sha256=&lt;hmac&gt;</code>'
+            . '<br>' . $this->_('Body shape:') . ' <code>{"action":"&lt;name&gt;","params":{...}}</code>'
+            . '<br>' . $this->_('Action set: field.create / .update / .delete / .assign / .unassign, template.create / .update / .delete, page.create / .update');
+        $apiModalContent .= '</div>';
+
         $out  = '<div style="display:flex;align-items:center;justify-content:flex-end;gap:1.5em;margin:1em 0">';
         $out .= sprintf('<a href="%s"><i class="fa fa-cog"></i> %s</a>', $configUrl, $this->_('Settings'));
         $out .= '<a href="#sitesync-webhook-modal" uk-toggle><i class="fa fa-bolt"></i> ' . $this->_('Webhook Credentials') . '</a>';
+        $out .= '<a href="#sitesync-api-modal" uk-toggle><i class="fa fa-plug"></i> ' . $this->_('API Credentials') . '</a>';
         $out .= '</div>';
 
         $out .= '<div id="sitesync-webhook-modal" uk-modal>';
         $out .= '<div class="uk-modal-dialog uk-modal-body">';
         $out .= '<h2 class="uk-modal-title">' . $this->_('Webhook Credentials') . '</h2>';
         $out .= $modalContent;
+        $out .= '<p class="uk-text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">' . $this->_('Close') . '</button></p>';
+        $out .= '</div></div>';
+
+        $out .= '<div id="sitesync-api-modal" uk-modal>';
+        $out .= '<div class="uk-modal-dialog uk-modal-body">';
+        $out .= '<h2 class="uk-modal-title">' . $this->_('Schema API Credentials') . '</h2>';
+        $out .= $apiModalContent;
         $out .= '<p class="uk-text-right"><button class="uk-button uk-button-default uk-modal-close" type="button">' . $this->_('Close') . '</button></p>';
         $out .= '</div></div>';
 
@@ -1013,6 +1196,11 @@ class SiteSync extends Process {
         // Generate webhook secret on install
         if (empty($this->webhook_secret)) {
             $this->wire('modules')->saveConfig($this, 'webhook_secret', bin2hex(random_bytes(32)));
+        }
+
+        // Generate Schema-API secret on install
+        if (empty($this->api_secret)) {
+            $this->wire('modules')->saveConfig($this, 'api_secret', bin2hex(random_bytes(32)));
         }
 
         if (!$this->isSiteWritable()) {
