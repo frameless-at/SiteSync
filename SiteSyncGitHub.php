@@ -20,11 +20,21 @@ class SiteSyncGitHub {
     /** @var int Unix timestamp when rate limit resets */
     protected $rateLimitReset = null;
 
+    /** @var resource|\CurlHandle|null Persistent cURL handle reused across api.github.com calls */
+    protected $apiHandle = null;
+
     /**
      * @param string $token GitHub personal access token (optional, required for private repos)
      */
     public function __construct(string $token = '') {
         $this->token = $token;
+    }
+
+    public function __destruct() {
+        if ($this->apiHandle !== null) {
+            curl_close($this->apiHandle);
+            $this->apiHandle = null;
+        }
     }
 
     // =========================================================================
@@ -65,35 +75,53 @@ class SiteSyncGitHub {
     }
 
     /**
-     * Create a cURL handle with shared defaults (rate-limit header parsing, timeouts, user-agent)
+     * Lazily build a single persistent cURL handle for api.github.com calls and
+     * reuse it across requests. With CURLOPT_TCP_KEEPALIVE and HTTP/2 set once,
+     * the TLS handshake is amortised over the whole deploy — a 200-blob deploy
+     * goes from 200 handshakes to one.
      *
-     * @param string $url Request URL
-     * @param array $headers Custom headers (default: buildHeaders())
-     * @param array $extraOpts Additional CURLOPT_* overrides
+     * Headers vary per call (e.g. downloadBlob needs Accept: raw+json instead
+     * of the default Accept: vnd.github+json), so HTTPHEADER is set inside
+     * execApi(), not here.
      */
-    protected function buildCurlHandle(string $url, array $headers = [], array $extraOpts = []) {
-        $ch = curl_init();
-
-        $opts = [
-            CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_TIMEOUT => 30,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_USERAGENT => 'SiteSync-ProcessWire/0.1',
-            CURLOPT_HTTPHEADER => $headers ?: $this->buildHeaders(),
-            CURLOPT_HEADERFUNCTION => function ($ch, $header) {
-                $this->parseRateLimitHeader($header);
-                return strlen($header);
-            },
-        ];
-
-        foreach ($extraOpts as $k => $v) {
-            $opts[$k] = $v;
+    protected function getApiHandle() {
+        if ($this->apiHandle === null) {
+            $this->apiHandle = curl_init();
+            curl_setopt_array($this->apiHandle, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_TIMEOUT => 30,
+                CURLOPT_CONNECTTIMEOUT => 10,
+                CURLOPT_USERAGENT => 'SiteSync-ProcessWire/1.0',
+                CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_2_0,
+                CURLOPT_TCP_KEEPALIVE => 1,
+                CURLOPT_HEADERFUNCTION => function ($ch, $header) {
+                    $this->parseRateLimitHeader($header);
+                    return strlen($header);
+                },
+            ]);
         }
+        return $this->apiHandle;
+    }
 
-        curl_setopt_array($ch, $opts);
-        return $ch;
+    /**
+     * Execute a single request on the shared persistent handle.
+     *
+     * @param string $url Full URL
+     * @param array $headers Header lines (default: buildHeaders())
+     * @return array ['response' => string|false, 'httpCode' => int, 'error' => string]
+     */
+    protected function execApi(string $url, array $headers = []): array {
+        $ch = $this->getApiHandle();
+        curl_setopt($ch, CURLOPT_URL, $url);
+        curl_setopt($ch, CURLOPT_HTTPHEADER, $headers ?: $this->buildHeaders());
+
+        $response = curl_exec($ch);
+        return [
+            'response' => $response,
+            'httpCode' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE),
+            'error' => curl_error($ch),
+        ];
     }
 
     // =========================================================================
@@ -108,12 +136,10 @@ class SiteSyncGitHub {
      * @throws SiteSyncException
      */
     protected function apiRequest(string $url): array {
-        $ch = $this->buildCurlHandle($url);
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-        curl_close($ch);
+        $result = $this->execApi($url);
+        $response = $result['response'];
+        $httpCode = $result['httpCode'];
+        $error = $result['error'];
 
         if ($response === false) {
             throw new SiteSyncException("GitHub API request failed: {$error}");
@@ -176,15 +202,11 @@ class SiteSyncGitHub {
      * @return array ['status' => int, 'data' => array|null]
      */
     public function apiRequestRaw(string $url): array {
-        $ch = $this->buildCurlHandle($url);
-
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
+        $result = $this->execApi($url);
 
         return [
-            'status' => (int) $httpCode,
-            'data' => ($response !== false) ? json_decode($response, true) : null,
+            'status' => $result['httpCode'],
+            'data' => ($result['response'] !== false) ? json_decode($result['response'], true) : null,
         ];
     }
 
@@ -400,11 +422,10 @@ class SiteSyncGitHub {
             $headers[] = "Authorization: Bearer {$this->token}";
         }
 
-        $ch = $this->buildCurlHandle($url, $headers);
-        $response = curl_exec($ch);
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-        curl_close($ch);
+        $result = $this->execApi($url, $headers);
+        $response = $result['response'];
+        $httpCode = $result['httpCode'];
+        $error = $result['error'];
 
         if ($response === false) {
             throw new SiteSyncException("Failed to download blob {$sha}: {$error}");

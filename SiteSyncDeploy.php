@@ -97,6 +97,15 @@ class SiteSyncDeploy extends Wire {
      * @throws SiteSyncException
      */
     public function deploy(string $branch, string $source = 'manual', string $commitSha = ''): array {
+        // A real deploy can run a long time: tree fetch, hundreds of blob
+        // downloads, snapshot tar.gz, atomic-write rename loop. Shared hosting
+        // typically caps PHP at 30–60s, which would tear the deploy in half
+        // mid-rename and leave tmp files behind. ignore_user_abort keeps PHP
+        // running if the operator closes the browser tab so the lock and
+        // managed-files state still get cleaned up by the finally block.
+        @set_time_limit(0);
+        @ignore_user_abort(true);
+
         $parsed = $this->module->parseRepoUrl((string)$this->module->repo_url);
         if (!$parsed) {
             throw new SiteSyncException('Repository URL is not configured or invalid.');
@@ -612,6 +621,11 @@ class SiteSyncDeploy extends Wire {
      * regular deploy and preserves the existing-file permissions per entry.
      */
     public function restoreSnapshot(string $snapshotPath): array {
+        // Same rationale as deploy(): extraction can be long, mid-PHP-timeout
+        // termination would leave /site/ half-restored.
+        @set_time_limit(0);
+        @ignore_user_abort(true);
+
         if (!class_exists('\\PharData')) {
             throw new SiteSyncException('PharData (phar extension) is not available; cannot restore snapshot.');
         }
