@@ -10,16 +10,18 @@ class SiteSyncConfig extends ModuleConfig {
     public function getDefaults(): array {
         return [
             'github_token' => '',
+            'use_gitsync_token' => 0,
             'repo_url' => '',
             'active_branch' => '',
             'last_commit_sha' => '',
             'last_synced' => '',
             'webhook_active' => false,
             'webhook_secret' => '',
+            'webhook_held_back' => '',
             'auto_deploy_on_push' => 1,
             'protected_branches' => "live-stable\nmain\nproduction",
             'path_allowlist' => "templates/**\nmodules/**\nclasses/**\nready.php\ninit.php\nfinished.php\n*.php",
-            'path_denylist' => "assets/**\nconfig.php\nconfig-*.php\ninstall.php\n.htaccess\nsessions/**\nlogs/**\ncache/**\nbackups/**",
+            'path_denylist' => "assets/**\nconfig.php\nconfig-*.php\ninstall.php\n.htaccess\nsessions/**\nlogs/**\ncache/**\nbackups/**\ntemplates/admin.php",
             'pre_deploy_hook' => '',
             'post_deploy_hook' => '',
             'enable_snapshots' => 1,
@@ -31,12 +33,6 @@ class SiteSyncConfig extends ModuleConfig {
     public function getInputfields(): InputfieldWrapper {
         $inputfields = parent::getInputfields();
 
-        // Auto-generate webhook secret if missing (run on every config load until set)
-        if (empty($this->webhook_secret)) {
-            $this->webhook_secret = bin2hex(random_bytes(32));
-            $this->wire('modules')->saveConfig($this, 'webhook_secret', $this->webhook_secret);
-        }
-
         // ---------------------------------------------------------------
         // Fieldset: GitHub Connection
         // ---------------------------------------------------------------
@@ -46,6 +42,11 @@ class SiteSyncConfig extends ModuleConfig {
         $fs->icon = 'github';
         $fs->collapsed = Inputfield::collapsedNo;
 
+        $gitSyncInstalled = $this->wire('modules')->isInstalled('GitSync');
+
+        // Token field – always added. Hidden via showIf while the GitSync
+        // fallback checkbox is ticked (checkbox state is reliably evaluated
+        // by PW's showIf JS, unlike a password input's value).
         /** @var InputfieldText $f */
         $f = $this->wire('modules')->get('InputfieldText');
         $f->attr('name', 'github_token');
@@ -55,7 +56,55 @@ class SiteSyncConfig extends ModuleConfig {
         $f->attr('type', 'password');
         $f->attr('autocomplete', 'off');
         $f->columnWidth = 100;
+        if ($gitSyncInstalled) $f->showIf = 'use_gitsync_token=0';
         $fs->add($f);
+
+        // GitSync-token-fallback checkbox – only meaningful if GitSync exists.
+        // The field above hides itself via showIf when this is checked, and
+        // SiteSync::resolveGitHubToken() makes the own token win whenever it
+        // is non-empty, so leaving both visible side-by-side at the same time
+        // is harmless from a behavior standpoint.
+        if ($gitSyncInstalled) {
+            /** @var InputfieldCheckbox $f */
+            $f = $this->wire('modules')->get('InputfieldCheckbox');
+            $f->attr('name', 'use_gitsync_token');
+            $f->label = $this->_('Use GitSync token');
+            $f->label2 = $this->_('Reuse the GitHub token configured in the GitSync module.');
+            $f->description = $this->_('GitSync is installed on this site. Enable this to avoid maintaining the same token in two modules. Your own token (above) always takes precedence when set.');
+            $f->columnWidth = 100;
+            $fs->add($f);
+
+            // Bidirectional show/hide between the token input and the
+            // GitSync-fallback checkbox. PW's built-in showIf reliably
+            // hides the token input when the checkbox is ticked (because
+            // a checkbox value is easy to evaluate at first paint), but
+            // the reverse direction — hide the checkbox while the token
+            // password input has a value — needs JS: showIf cannot read
+            // a password input's value on initial render. The snippet
+            // listens to input events on the token field and toggles the
+            // checkbox's wrapper visibility live.
+            /** @var InputfieldMarkup $f */
+            $f = $this->wire('modules')->get('InputfieldMarkup');
+            $f->attr('name', '_sitesync_token_toggle');
+            $f->value = '<script>'
+                . '(function(){'
+                . 'function $$(sel){return document.querySelector(sel);}'
+                . 'function run(){'
+                . 'var t=$$(\'input[name="github_token"]\'),'
+                . 'cb=$$(\'.Inputfield_use_gitsync_token\');'
+                . 'if(!t||!cb)return;'
+                . 'function upd(){cb.style.display=t.value.length>0?"none":"";}'
+                . 't.addEventListener("input",upd);'
+                . 'upd();'
+                . '}'
+                . 'if(document.readyState==="loading")'
+                . 'document.addEventListener("DOMContentLoaded",run);'
+                . 'else run();'
+                . '})();'
+                . '</script>';
+            $f->skipLabel = Inputfield::skipLabelBlank;
+            $fs->add($f);
+        }
 
         /** @var InputfieldURL $f */
         $f = $this->wire('modules')->get('InputfieldURL');
@@ -213,7 +262,7 @@ class SiteSyncConfig extends ModuleConfig {
         $inputfields->add($fs);
 
         // Hidden state fields (managed by the module, not the user)
-        foreach (['active_branch', 'last_commit_sha', 'last_synced', 'switch_history'] as $name) {
+        foreach (['active_branch', 'last_commit_sha', 'last_synced', 'switch_history', 'webhook_held_back'] as $name) {
             /** @var InputfieldHidden $f */
             $f = $this->wire('modules')->get('InputfieldHidden');
             $f->attr('name', $name);

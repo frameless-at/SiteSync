@@ -131,7 +131,30 @@ class SiteSyncGitHub {
         }
 
         if ($httpCode === 401) {
-            throw new SiteSyncException("GitHub authentication failed. Check your access token in the module settings.");
+            // Spell out the two likely causes so the operator doesn't have
+            // to dig through GitHub docs or the raw response: the token is
+            // either invalid/expired/revoked, or it never had access to
+            // the configured repository in the first place.
+            throw new SiteSyncException(
+                'GitHub authentication failed (HTTP 401). The Personal Access Token in '
+                . 'Setup → SiteSync → Settings is invalid, expired, or revoked. '
+                . 'Generate a fresh fine-grained token with "Contents: read" access '
+                . 'to the configured repository and paste it into the token field.'
+            );
+        }
+
+        if ($httpCode === 403) {
+            // Not rate-limit (handled above). Most common cause is a token
+            // that lacks the scope for the requested operation, e.g. a
+            // fine-grained token that doesn't include this repository or
+            // doesn't grant "Contents: read".
+            $apiMessage = $data['message'] ?? '';
+            throw new SiteSyncException(
+                'GitHub returned 403 Forbidden. The configured token does not have permission for this operation. '
+                . 'Check that the token in Setup → SiteSync → Settings grants "Contents: read" access to the '
+                . 'configured repository.'
+                . ($apiMessage !== '' ? ' API message: ' . $apiMessage : '')
+            );
         }
 
         if ($httpCode < 200 || $httpCode >= 300) {
@@ -204,15 +227,17 @@ class SiteSyncGitHub {
                     'name' => $branch['name'],
                     'sha' => $branch['commit']['sha'],
                     'date' => '',
+                    'message' => '',
                 ];
 
                 if ($withDates) {
                     $commitUrl = "https://api.github.com/repos/{$owner}/{$repo}/commits/" . $branch['commit']['sha'];
                     try {
                         $commitData = $this->apiRequest($commitUrl);
-                        $entry['date'] = $commitData['commit']['committer']['date'] ?? '';
+                        $entry['date']    = $commitData['commit']['committer']['date'] ?? '';
+                        $entry['message'] = $commitData['commit']['message'] ?? '';
                     } catch (\Exception $e) {
-                        // Ignore – date stays empty
+                        // Ignore – metadata stays empty
                     }
                 }
 
@@ -289,7 +314,12 @@ class SiteSyncGitHub {
         $response = $this->apiRequest($url);
 
         if (!empty($response['truncated'])) {
-            throw new SiteSyncException("Repository tree is too large for differential sync. Use full sync instead.");
+            throw new SiteSyncException(
+                'Repository tree truncated by GitHub (>100k entries). SiteSync cannot deploy '
+                . 'on a partial tree. Reduce the repository size by tightening path_allowlist, '
+                . 'or by moving large directories (uploads, build artefacts, vendored assets, '
+                . 'generated files) out of the deploy repo and into .gitignore.'
+            );
         }
 
         $files = [];
@@ -299,9 +329,53 @@ class SiteSyncGitHub {
                 'sha' => $entry['sha'],
                 'size' => $entry['size'] ?? 0,
                 'type' => $entry['type'],
+                'mode' => $entry['mode'] ?? '',
             ];
         }
 
+        return $files;
+    }
+
+    /**
+     * Get the file tree for a specific commit SHA (used by rollback).
+     *
+     * Unlike getTree() which resolves a branch HEAD, this resolves an
+     * exact commit — even if the branch has moved on since.
+     *
+     * @return array Same shape as getTree()
+     * @throws SiteSyncException
+     */
+    public function getTreeByCommit(string $owner, string $repo, string $commitSha): array {
+        $commit = $this->apiRequest(
+            "https://api.github.com/repos/{$owner}/{$repo}/commits/" . urlencode($commitSha)
+        );
+        $treeSha = $commit['commit']['tree']['sha'] ?? '';
+        if (empty($treeSha)) {
+            throw new SiteSyncException("Could not resolve tree SHA for commit {$commitSha}");
+        }
+
+        $url = "https://api.github.com/repos/{$owner}/{$repo}/git/trees/{$treeSha}?recursive=1";
+        $response = $this->apiRequest($url);
+
+        if (!empty($response['truncated'])) {
+            throw new SiteSyncException(
+                'Repository tree truncated by GitHub (>100k entries). SiteSync cannot deploy '
+                . 'on a partial tree. Reduce the repository size by tightening path_allowlist, '
+                . 'or by moving large directories (uploads, build artefacts, vendored assets, '
+                . 'generated files) out of the deploy repo and into .gitignore.'
+            );
+        }
+
+        $files = [];
+        foreach ($response['tree'] as $entry) {
+            $files[] = [
+                'path' => $entry['path'],
+                'sha' => $entry['sha'],
+                'size' => $entry['size'] ?? 0,
+                'type' => $entry['type'],
+                'mode' => $entry['mode'] ?? '',
+            ];
+        }
         return $files;
     }
 
