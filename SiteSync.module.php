@@ -878,8 +878,17 @@ class SiteSync extends Process {
             $pinnedSha = (string)$input->post('preview_sha');
             if (!preg_match('/^[0-9a-f]{40}$/', $pinnedSha)) $pinnedSha = '';
 
+            // The preview form's snapshot checkbox is the per-switch override.
+            // Checked → field present with value "on", create the snapshot.
+            // Unchecked → field absent, skip the snapshot for this run only.
+            // Either way the operator made an explicit decision in the preview
+            // form, so we pass a hard boolean down to the deploy engine and
+            // bypass the module-level enable_snapshots default.
+            $snapshotOverride = ((string)$input->post('snapshot_mode') === 'on');
+
             try {
                 $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+                $deployer->setSnapshotOverride($snapshotOverride);
                 $startedAt = microtime(true);
                 $result = $deployer->deploy($branch, 'manual', $pinnedSha);
                 $this->recordDeployDuration('switch', microtime(true) - $startedAt);
@@ -974,9 +983,6 @@ class SiteSync extends Process {
             $this->_('Files to delete')       => '<strong>' . $preview['delete_count'] . '</strong>',
             $this->_('Files preserved')       => $preservedLabel,
             $this->_('Local changes at risk') => $conflictLabel,
-            $this->_('Snapshot')              => !empty($this->enable_snapshots)
-                ? '<i class="fa fa-archive"></i> ' . $this->_('a tar.gz snapshot will be created before mutation')
-                : '<span class="uk-text-muted">' . $this->_('(disabled in module settings)') . '</span>',
         ];
         $out .= '<dl style="display:grid;grid-template-columns:max-content 1fr;column-gap:2em;row-gap:.4em;margin:1em 0;padding:1em 1.25em;background:#f5f5f5;border-radius:3px">';
         foreach ($rows as $label => $value) {
@@ -1038,10 +1044,23 @@ class SiteSync extends Process {
         }
 
         // Confirm form
+        $defaultSnapshot = !empty($this->enable_snapshots);
+        $defaultNote = $defaultSnapshot
+            ? $this->_('Module default: on – uncheck to skip the tar.gz for this switch only.')
+            : $this->_('Module default: off – check to create a tar.gz for this switch only.');
+
         $out .= '<form method="post" action="./" style="margin-top:1em">';
         $out .= sprintf('<input type="hidden" name="%s" value="%s">', $sanitizer->entities($csrfName), $sanitizer->entities($csrfValue));
         $out .= sprintf('<input type="hidden" name="branch" value="%s">', $sanitizer->entities($branch));
         $out .= sprintf('<input type="hidden" name="preview_sha" value="%s">', $sanitizer->entities($preview['sha']));
+        $out .= '<p style="margin:.75em 0 1em"><label>';
+        $out .= sprintf(
+            '<input type="checkbox" name="snapshot_mode" value="on"%s style="margin-right:.4em"> ',
+            $defaultSnapshot ? ' checked' : ''
+        );
+        $out .= '<i class="fa fa-archive"></i> ' . $this->_('Create snapshot before mutation');
+        $out .= '</label> <span class="uk-text-small uk-text-muted">' . $defaultNote . '</span></p>';
+
         $out .= '<button type="submit" class="ui-button ui-priority-primary"><i class="fa fa-download"></i> ' . $this->_('Confirm switch') . '</button> ';
         $out .= '<a class="ui-button" href="../"><i class="fa fa-times"></i> ' . $this->_('Cancel') . '</a>';
         $out .= '</form>';
