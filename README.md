@@ -229,6 +229,7 @@ If a switch leaves `/site/` in a broken state:
 - `site/config.php` is excluded so live DB credentials stay untouched.
 - No `git` binary is used. SiteSync talks to the GitHub REST API only – no SSH keys, no working copy on the server.
 - GitHub Tree API caps recursive listings at 100 k files. Tree-truncated responses abort the deploy instead of producing a partial sync.
+- Line-ending drift between server and repository (LF vs CRLF) changes the blob SHA and shows up as a false-positive local modification in the switch preview, blocking webhook auto-deploy. The shipped `.gitattributes` normalises text files to LF on commit; keep editors configured to LF for files under `/site/` to avoid this. Single-file overrides via `.gitattributes` are the right fix when a binary or generated file must stay verbatim.
 
 ## License
 
