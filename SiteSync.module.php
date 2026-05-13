@@ -807,7 +807,37 @@ class SiteSync extends Process {
             $this->_('GitHub API: %d requests remaining (resets %s)'),
             $rate['remaining'],
             $rate['reset'] ? wireRelativeTimeStr($rate['reset']) : '-'
-        ) . '</p>';
+        ) . $this->renderLastDeploySuffix() . '</p>';
+    }
+
+    /**
+     * Stash the duration of the most recent admin-initiated deploy / restore in
+     * the session so the next page render can show it next to the API rate
+     * limit. Skipped for webhook deploys — no UI session.
+     */
+    protected function recordDeployDuration(string $action, float $seconds): void {
+        $this->wire('session')->set('SiteSync_lastDeploy', [
+            'action' => $action,
+            'duration' => $seconds,
+        ]);
+    }
+
+    protected function formatDuration(float $seconds): string {
+        if ($seconds < 60) return number_format($seconds, 1) . 's';
+        $m = (int) floor($seconds / 60);
+        $s = (int) round($seconds - $m * 60);
+        return "{$m}m {$s}s";
+    }
+
+    protected function renderLastDeploySuffix(): string {
+        $last = $this->wire('session')->get('SiteSync_lastDeploy');
+        if (!is_array($last) || !isset($last['duration'])) return '';
+        $action = (string)($last['action'] ?? 'deploy');
+        return ' &middot; ' . sprintf(
+            $this->_('last %s: %s'),
+            $action,
+            $this->formatDuration((float)$last['duration'])
+        );
     }
 
     // =========================================================================
@@ -850,7 +880,9 @@ class SiteSync extends Process {
 
             try {
                 $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+                $startedAt = microtime(true);
                 $result = $deployer->deploy($branch, 'manual', $pinnedSha);
+                $this->recordDeployDuration('switch', microtime(true) - $startedAt);
 
                 // A successful manual deploy has resolved whatever the
                 // webhook was holding back: either the user pushed the
@@ -1052,7 +1084,9 @@ class SiteSync extends Process {
 
         try {
             $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+            $startedAt = microtime(true);
             $result = $deployer->deploy($targetBranch, 'rollback', $targetSha);
+            $this->recordDeployDuration('rollback', microtime(true) - $startedAt);
 
             $this->message(sprintf(
                 $this->_('Rolled back to "%s" @ %s – %d file(s) updated, %d file(s) deleted.'),
@@ -1107,7 +1141,9 @@ class SiteSync extends Process {
 
         try {
             $deployer = new SiteSyncDeploy($this, $this->getGitHub());
+            $startedAt = microtime(true);
             $result   = $deployer->restoreSnapshot($snapshotPath);
+            $this->recordDeployDuration('restore', microtime(true) - $startedAt);
 
             $this->message(sprintf(
                 $this->_('Restored %d file(s) from snapshot %s.'),
