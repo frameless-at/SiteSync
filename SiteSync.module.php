@@ -903,7 +903,20 @@ class SiteSync extends Process {
                 }
             } catch (\Throwable $e) {
                 $this->error($this->_('Switch failed: ') . $e->getMessage());
-                $this->wire('log')->save('sitesync', "Switch FAILED for branch {$branch}: " . $e->getMessage());
+                // Diagnostic: include class, originating file:line, and the full
+                // stack trace so a "Filename doesn't exist" style PharException
+                // can be traced to its actual origin (not just the message we
+                // catch at the top). Logged as a multi-line entry; the PW log
+                // view shows it expanded on click.
+                $this->wire('log')->save('sitesync', sprintf(
+                    "Switch FAILED for branch %s: [%s] %s\n  origin: %s:%d\n  trace:\n%s",
+                    $branch,
+                    get_class($e),
+                    $e->getMessage(),
+                    $e->getFile(),
+                    $e->getLine(),
+                    $e->getTraceAsString()
+                ));
             }
             $session->redirect('../');
             return '';
