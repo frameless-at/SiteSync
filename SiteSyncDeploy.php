@@ -73,11 +73,28 @@ class SiteSyncDeploy extends Wire {
     /** @var resource|null File handle for the active lock */
     protected $lockHandle = null;
 
+    /**
+     * Per-deploy snapshot override. null = honour the module's enable_snapshots
+     * setting. true / false = force creation / skipping for the next deploy()
+     * call, regardless of the module setting. Reset by the caller between runs.
+     *
+     * @var bool|null
+     */
+    protected $snapshotOverride = null;
+
     public function __construct(SiteSync $module, SiteSyncGitHub $github) {
         $this->module = $module;
         $this->github = $github;
         $this->allowlist = $this->parsePatterns($module->path_allowlist ?? '');
         $this->denylist  = $this->parsePatterns($module->path_denylist ?? '');
+    }
+
+    /**
+     * Override the module-level enable_snapshots setting for the next deploy.
+     * Pass null to fall back to the module setting again.
+     */
+    public function setSnapshotOverride(?bool $enabled): void {
+        $this->snapshotOverride = $enabled;
     }
 
     // =========================================================================
@@ -456,7 +473,10 @@ class SiteSyncDeploy extends Wire {
      * Returns absolute path to the snapshot, or '' if disabled / unsupported / failed.
      */
     protected function createSnapshot(string $targetBranch): string {
-        if (empty($this->module->enable_snapshots)) return '';
+        $enabled = $this->snapshotOverride !== null
+            ? $this->snapshotOverride
+            : !empty($this->module->enable_snapshots);
+        if (!$enabled) return '';
         if (!class_exists('\\PharData')) {
             $this->wire('log')->save('sitesync', 'Snapshot skipped: PharData (phar extension) not available');
             return '';
