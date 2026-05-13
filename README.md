@@ -6,25 +6,27 @@ SiteSync maps one ProcessWire installation to one GitHub repository (1:1). The a
 
 ## Purpose
 
-SiteSync fits a specific shape of ProcessWire deployment: a single live installation that should track a git branch, with safety guarantees that match the realities of solo and small-team work – hotfixes typed straight into the production filesystem, manually installed third-party modules, no separate CI/CD stack.
+SiteSync fits a specific shape of ProcessWire deployment: a single live installation that should track a git branch, on hosting where `git push` is the deploy mechanism and there is no CI runner, no `git` binary on the server, and possibly no shell access at all.
 
-Typical use cases:
+**When SiteSync is the right fit:**
 
-- **Solo developer or small agency** running one PW installation per project, deploying via `git push` instead of FTP/rsync, with no CI runner or build step.
-- **Branch-switchable staging** – one PW installation that flips between `live-stable`, `staging`, and feature branches with one click, instead of maintaining two sites and a DB-sync workflow.
-- **Mixed-source `/site/`** – the operator hand-installs PW modules through the admin and only part of `/site/` is git-managed. Tracked sync ensures the deploy never deletes files it didn't write.
-- **Server-side hotfixes that need to survive** – when somebody patches a template directly on the server before pushing, conflict hold-back stops the next webhook from silently overwriting that change.
-- **Shared hosting without shell access** – no `git` binary, no Composer build step. Everything runs over the GitHub REST API from PHP.
-- **One-click rollback for non-developers** – the live site can be returned to any prior commit through the admin UI, no git knowledge required on the operator's side.
+- One ProcessWire installation that should track a single git branch, deploying via `git push` instead of FTP/rsync.
+- A site that needs to flip between `live-stable`, `staging`, and feature branches with one click, instead of maintaining parallel installations and a DB-sync workflow.
+- Shared hosting without shell access — everything runs over the GitHub REST API from PHP.
+- A workflow where a non-developer operator deploys and rolls back through the admin UI, without using `git` on the command line.
 
-When SiteSync is *not* the right fit: deployments that need DB schema changes coordinated atomically with code (combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) – see [Combining with RockMigrations](#combining-with-rockmigrations)), n:n module-to-repo workflows (use [GitSync](https://github.com/frameless-at/gitsync)), or setups where multiple PW installations should mirror the same repository (SiteSync is strictly 1:1).
+**When SiteSync is *not* the right fit:**
+
+- Deployments that need DB schema changes coordinated atomically with code — combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/), see [Combining with RockMigrations](#combining-with-rockmigrations).
+- n:n module-to-repo workflows — use [GitSync](https://github.com/frameless-at/gitsync).
+- Setups where multiple ProcessWire installations should mirror the same repository — SiteSync is strictly 1:1.
 
 ## Features
 
 - **Atomic branch switching** with file-level diff – only changed blobs travel.
 - **Switch preview** showing exactly which files would be updated, deleted, or preserved, plus any local modifications at risk.
 - **Tracked sync, not strict mirror** – only files SiteSync has actually written are eligible for deletion. Hand-installed modules, hand-written templates, and third-party additions stay untouched.
-- **Pre-deploy snapshots** as tar.gz of `templates/`, `modules/`, `classes/`, with configurable retention and one-click restore.
+- **Pre-deploy snapshots** as tar.gz of `templates/`, `modules/`, `classes/`, with configurable retention, one-click restore, and a per-switch override checkbox in the preview to skip or force the snapshot independently of the module-level default.
 - **Switch history** with rollback to any prior state via exact-commit SHA pinning.
 - **Webhook endpoint** for auto-deploy on push, with conflict detection that refuses to overwrite local edits silently.
 - **Hardcoded protection list** (PW-bootstrap files, secret-bearing files, SiteSync itself) – never touched, regardless of user config.
@@ -67,8 +69,8 @@ If [GitSync](https://github.com/frameless-at/gitsync) is also installed on the s
 ### Switching to a branch
 
 1. **Setup → SiteSync** lists every branch in the repository with its latest commit (SHA + first line of the commit message), date, status, and a **Switch** action.
-2. Click **Switch** on the target branch. The preview page shows the diff summary in a definition list (target commit, repository subpath, files to update, files to delete, files preserved, local changes at risk, snapshot status) plus a collapsible change list with three sections (Updated / Deleted / Preserved). When tracked files have local modifications, an inline warning panel lists the affected paths above the Confirm button.
-3. Click **Confirm switch** to apply the change. SiteSync takes a snapshot, writes the new files atomically via `tmp + rename` (preserving each existing file's permissions), deletes ones no longer in the branch (only those it manages), refreshes the module cache, and redirects back to the overview.
+2. Click **Switch** on the target branch. The preview page shows the diff summary in a definition list (target commit, repository subpath, files to update, files to delete, files preserved, local changes at risk) plus a collapsible change list with three sections (Updated / Deleted / Preserved). A **Create snapshot before switch** checkbox sits next to the change-list toggle, pre-filled from the module's snapshot setting — uncheck to skip the tar.gz for this switch only, check to force one against a disabled default. When tracked files have local modifications, an inline warning panel lists the affected paths above the Confirm button.
+3. Click **Confirm switch** to apply the change. SiteSync takes the snapshot (if enabled for this switch), writes the new files atomically via `tmp + rename` (preserving each existing file's permissions), deletes ones no longer in the branch (only those it manages), refreshes the module cache, and redirects back to the overview.
 
 ### Syncing the active branch
 
@@ -172,6 +174,8 @@ In **Settings → Hooks & Snapshots**:
 - **Post-deploy hook** – executed after the deploy. A failing post-hook is logged but does not fail the deploy itself (all file mutations have already succeeded). Typical use: trigger RockMigrations, clear external caches (Cloudflare, Redis), restart queue workers.
 
 The hook is included from inside a `Wire`-context closure. ProcessWire's bare API variables (`$modules`, `$pages`, etc.) are **not** in scope; use the functions API (`wire('modules')`, `pages()`, …) or `\ProcessWire\wire(…)`.
+
+Between the file mutations and the post-deploy hook SiteSync calls `$modules->refresh()` so PW picks up any new module class files. Exceptions raised by third-party hooks attached to `Modules::refresh` (notably RockMigrations' `triggerMigrations` when a watched migration file was just deleted by the switch) are logged but do not fail the deploy — the file state on disk is already final at that point.
 
 ### Combining with RockMigrations
 
