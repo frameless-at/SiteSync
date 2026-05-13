@@ -1066,7 +1066,7 @@ class SiteSync extends Process {
                     '<input type="checkbox" name="snapshot_mode" value="on" form="sitesync-switch-form"%s>',
                     $defaultSnapshot ? ' checked' : ''
                 );
-                $out .= $this->_('Create snapshot before mutation');
+                $out .= $this->_('Create snapshot before switch');
                 $out .= '</label>';
             }
 
