@@ -976,29 +976,7 @@ class SiteSync extends Process {
                 . '</span>';
         }
 
-        $rows = [];
-
-        // Snapshot toggle at the top of the summary. Rendered as an HTML5
-        // form-linked checkbox so the input lives visually inside the table
-        // but submits with the Confirm form below (form="sitesync-switch-form").
-        // Only render when the deploy is actually actionable — for a blocked
-        // preview there's no Confirm button to receive the value.
-        if ($preview['blocked'] === null) {
-            $defaultSnapshot = !empty($this->enable_snapshots);
-            $defaultNote = $defaultSnapshot
-                ? $this->_('Module default: on – uncheck to skip the tar.gz for this switch only.')
-                : $this->_('Module default: off – check to create a tar.gz for this switch only.');
-            $rows[$this->_('Snapshot')] = '<label>'
-                . sprintf(
-                    '<input type="checkbox" name="snapshot_mode" value="on" form="sitesync-switch-form"%s style="margin-right:.4em">',
-                    $defaultSnapshot ? ' checked' : ''
-                )
-                . ' <i class="fa fa-archive"></i> ' . $this->_('Create snapshot before mutation')
-                . '</label> '
-                . '<span class="uk-text-small uk-text-muted">' . $defaultNote . '</span>';
-        }
-
-        $rows += [
+        $rows = [
             $this->_('Target commit')         => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
             $this->_('Repository subpath')    => $preview['subpath'] !== '' ? '<code>' . $sanitizer->entities($preview['subpath']) . '</code>' : '<span class="uk-text-muted">' . $this->_('(repository root)') . '</span>',
             $this->_('Files to update')       => '<strong>' . $preview['update_count'] . '</strong>',
@@ -1046,23 +1024,53 @@ class SiteSync extends Process {
                   . '</div>';
         }
 
-        // Optional change lists (collapsed). Three columns: what changes,
-        // what disappears, and what stays — so the user can audit each
-        // category before confirming. Paths under modules/<Foo>/ are
-        // collapsed into a single <details> row per module so a manually
-        // installed module that contributes hundreds of preserved files
-        // doesn't drown the view (renderCompactedPaths handles that).
-        if (!empty($preview['updates']) || !empty($preview['deletes']) || !empty($preview['protected'])) {
-            $listStyle = 'max-height:24em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace';
-            $out .= '<details style="margin:1em 0"><summary>' . $this->_('Show file list') . '</summary>';
-            $out .= '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1.5em;margin-top:1em">';
-            $out .= '<div><strong>' . $this->_('Updated') . ' (' . $preview['update_count'] . ')</strong>';
-            $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['updates']) . '</div></div>';
-            $out .= '<div><strong>' . $this->_('Deleted') . ' (' . $preview['delete_count'] . ')</strong>';
-            $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['deletes']) . '</div></div>';
-            $out .= '<div><strong>' . $this->_('Preserved') . ' (' . $preview['protected_count'] . ')</strong>';
-            $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['protected']) . '</div></div>';
-            $out .= '</div></details>';
+        // Optional change lists (collapsed) + snapshot override on the same
+        // horizontal line. Three columns: what changes, what disappears, what
+        // stays — so the user can audit each category before confirming.
+        // Paths under modules/<Foo>/ are collapsed into a single <details>
+        // row per module so a manually installed module that contributes
+        // hundreds of preserved files doesn't drown the view
+        // (renderCompactedPaths handles that). The snapshot checkbox sits
+        // to the right of "Show file list" so it never gets lost between
+        // the summary block and the Confirm button — and submits via the
+        // HTML5 form="sitesync-switch-form" attribute since the checkbox
+        // visually lives outside the form element below.
+        $hasFileList = !empty($preview['updates']) || !empty($preview['deletes']) || !empty($preview['protected']);
+        $showOverride = $preview['blocked'] === null;
+
+        if ($hasFileList || $showOverride) {
+            $out .= '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:2em;margin:1em 0;flex-wrap:wrap">';
+
+            if ($hasFileList) {
+                $listStyle = 'max-height:24em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace';
+                $out .= '<details style="flex:1 1 auto;min-width:0"><summary style="cursor:pointer">' . $this->_('Show file list') . '</summary>';
+                $out .= '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:1.5em;margin-top:1em">';
+                $out .= '<div><strong>' . $this->_('Updated') . ' (' . $preview['update_count'] . ')</strong>';
+                $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['updates']) . '</div></div>';
+                $out .= '<div><strong>' . $this->_('Deleted') . ' (' . $preview['delete_count'] . ')</strong>';
+                $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['deletes']) . '</div></div>';
+                $out .= '<div><strong>' . $this->_('Preserved') . ' (' . $preview['protected_count'] . ')</strong>';
+                $out .= '<div style="' . $listStyle . '">' . $this->renderCompactedPaths($preview['protected']) . '</div></div>';
+                $out .= '</div></details>';
+            } else {
+                $out .= '<span></span>';
+            }
+
+            if ($showOverride) {
+                $defaultSnapshot = !empty($this->enable_snapshots);
+                $defaultNote = $defaultSnapshot
+                    ? $this->_('Module default: on – uncheck to skip the tar.gz for this switch only.')
+                    : $this->_('Module default: off – check to create a tar.gz for this switch only.');
+                $out .= '<label style="display:inline-flex;align-items:center;gap:.5em;flex-shrink:0" title="' . $sanitizer->entities($defaultNote) . '">';
+                $out .= sprintf(
+                    '<input type="checkbox" name="snapshot_mode" value="on" form="sitesync-switch-form"%s>',
+                    $defaultSnapshot ? ' checked' : ''
+                );
+                $out .= $this->_('Create snapshot before mutation');
+                $out .= '</label>';
+            }
+
+            $out .= '</div>';
         }
 
         // Confirm form. The snapshot checkbox is rendered inside the summary
