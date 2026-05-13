@@ -362,8 +362,28 @@ class SiteSyncDeploy extends Wire {
             // Same connection caveat as above; failure here is only
             // cosmetic (state is persisted), but a fresh connection keeps
             // the post-deploy hook and the final log line from blowing up.
+            //
+            // refresh() runs every PW hook attached to Modules::refresh.
+            // Third-party modules (notably RockMigrations::triggerMigrations)
+            // re-read their cached watch-file list at that point and throw
+            // WireException if a file they expect was deleted by this deploy
+            // — exactly the situation a branch switch produces by design.
+            // The files are already on disk and managed-state is persisted,
+            // so a refresh failure must not roll back what we've done.
+            // Treat it like a post-hook failure: log, continue, and let the
+            // user resolve the third-party module's state separately.
             $this->ensureDbConnection();
-            $this->wire('modules')->refresh();
+            try {
+                $this->wire('modules')->refresh();
+            } catch (\Throwable $refreshErr) {
+                $log->save('sitesync', sprintf(
+                    '[refresh] FAILED (deploy itself succeeded): [%s] %s @ %s:%d',
+                    get_class($refreshErr),
+                    $refreshErr->getMessage(),
+                    $refreshErr->getFile(),
+                    $refreshErr->getLine()
+                ));
+            }
 
             // ── 14. Post-deploy hook ──────────────────────────────────────
             // All mutations are done; if the hook fails we still consider
