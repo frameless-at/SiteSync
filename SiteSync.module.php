@@ -976,7 +976,29 @@ class SiteSync extends Process {
                 . '</span>';
         }
 
-        $rows = [
+        $rows = [];
+
+        // Snapshot toggle at the top of the summary. Rendered as an HTML5
+        // form-linked checkbox so the input lives visually inside the table
+        // but submits with the Confirm form below (form="sitesync-switch-form").
+        // Only render when the deploy is actually actionable — for a blocked
+        // preview there's no Confirm button to receive the value.
+        if ($preview['blocked'] === null) {
+            $defaultSnapshot = !empty($this->enable_snapshots);
+            $defaultNote = $defaultSnapshot
+                ? $this->_('Module default: on – uncheck to skip the tar.gz for this switch only.')
+                : $this->_('Module default: off – check to create a tar.gz for this switch only.');
+            $rows[$this->_('Snapshot')] = '<label>'
+                . sprintf(
+                    '<input type="checkbox" name="snapshot_mode" value="on" form="sitesync-switch-form"%s style="margin-right:.4em">',
+                    $defaultSnapshot ? ' checked' : ''
+                )
+                . ' <i class="fa fa-archive"></i> ' . $this->_('Create snapshot before mutation')
+                . '</label> '
+                . '<span class="uk-text-small uk-text-muted">' . $defaultNote . '</span>';
+        }
+
+        $rows += [
             $this->_('Target commit')         => '<code>' . substr($preview['sha'], 0, 7) . '</code>',
             $this->_('Repository subpath')    => $preview['subpath'] !== '' ? '<code>' . $sanitizer->entities($preview['subpath']) . '</code>' : '<span class="uk-text-muted">' . $this->_('(repository root)') . '</span>',
             $this->_('Files to update')       => '<strong>' . $preview['update_count'] . '</strong>',
@@ -1043,24 +1065,13 @@ class SiteSync extends Process {
             $out .= '</div></details>';
         }
 
-        // Confirm form
-        $defaultSnapshot = !empty($this->enable_snapshots);
-        $defaultNote = $defaultSnapshot
-            ? $this->_('Module default: on – uncheck to skip the tar.gz for this switch only.')
-            : $this->_('Module default: off – check to create a tar.gz for this switch only.');
-
-        $out .= '<form method="post" action="./" style="margin-top:1em">';
+        // Confirm form. The snapshot checkbox is rendered inside the summary
+        // table above and submits here via its form="sitesync-switch-form"
+        // attribute, so the table layout stays clean.
+        $out .= '<form id="sitesync-switch-form" method="post" action="./" style="margin-top:1em">';
         $out .= sprintf('<input type="hidden" name="%s" value="%s">', $sanitizer->entities($csrfName), $sanitizer->entities($csrfValue));
         $out .= sprintf('<input type="hidden" name="branch" value="%s">', $sanitizer->entities($branch));
         $out .= sprintf('<input type="hidden" name="preview_sha" value="%s">', $sanitizer->entities($preview['sha']));
-        $out .= '<p style="margin:.75em 0 1em"><label>';
-        $out .= sprintf(
-            '<input type="checkbox" name="snapshot_mode" value="on"%s style="margin-right:.4em"> ',
-            $defaultSnapshot ? ' checked' : ''
-        );
-        $out .= '<i class="fa fa-archive"></i> ' . $this->_('Create snapshot before mutation');
-        $out .= '</label> <span class="uk-text-small uk-text-muted">' . $defaultNote . '</span></p>';
-
         $out .= '<button type="submit" class="ui-button ui-priority-primary"><i class="fa fa-download"></i> ' . $this->_('Confirm switch') . '</button> ';
         $out .= '<a class="ui-button" href="../"><i class="fa fa-times"></i> ' . $this->_('Cancel') . '</a>';
         $out .= '</form>';
