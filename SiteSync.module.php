@@ -36,9 +36,9 @@ class SiteSync extends Process {
         return [
             'title' => 'SiteSync',
             'summary' => 'Branch-based deployment of /site/ via GitHub. Sister module to GitSync.',
-            'version' => '0.1.0',
+            'version' => '1.0.0',
             'author' => 'frameless Media',
-            'href' => 'https://github.com/frameless-at/sitesync',
+            'href' => 'https://github.com/frameless-at/SiteSync',
             'requires' => 'ProcessWire>=3.0.0',
             'icon' => 'github',
             'permission' => 'sitesync',
