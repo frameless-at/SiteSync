@@ -466,6 +466,9 @@ class SiteSyncDeploy extends Wire {
             foreach (self::SNAPSHOT_DIRS as $sub) {
                 $absSub = $siteDir . $sub;
                 if (!is_dir($absSub)) continue;
+                $absSubReal = @realpath($absSub);
+                if ($absSubReal === false) continue;
+                $absSubReal = rtrim($absSubReal, '/') . '/';
 
                 $iter = new \RecursiveIteratorIterator(
                     new \RecursiveDirectoryIterator($absSub, \RecursiveDirectoryIterator::SKIP_DOTS),
@@ -473,9 +476,29 @@ class SiteSyncDeploy extends Wire {
                 );
                 foreach ($iter as $file) {
                     if (!$file->isFile()) continue;
-                    $rel = substr($file->getPathname(), strlen($siteDir));
+                    $abs = $file->getPathname();
+
+                    // Skip symlinks (file or dangling dir-target). RecursiveDirectoryIterator
+                    // follows symlinked directories without an opt-out, which lets the
+                    // iteration walk into paths that resolve outside the snapshot scope
+                    // (e.g. a /site/modules/RockMigrations symlink pointing at
+                    // /site/RockMigrations/). PharData::addFile then chokes on
+                    // "Filename doesn't exist" if the target vanished mid-deploy.
+                    if (is_link($abs)) continue;
+
+                    // Belt-and-braces: skip if the resolved path escapes the snapshot dir.
+                    // realpath() returns false for broken symlinks too — also a skip.
+                    $real = @realpath($abs);
+                    if ($real === false || strpos($real, $absSubReal) !== 0) continue;
+
+                    // Final race-condition guard before handing to Phar: the file may
+                    // have been deleted between iteration and now (rare, but Phar's
+                    // wording on this is misleading enough to warrant a clearer skip).
+                    if (!is_file($abs)) continue;
+
+                    $rel = substr($abs, strlen($siteDir));
                     $rel = str_replace(DIRECTORY_SEPARATOR, '/', $rel);
-                    $phar->addFile($file->getPathname(), $rel);
+                    $phar->addFile($abs, $rel);
                 }
             }
 
@@ -1077,12 +1100,29 @@ class SiteSyncDeploy extends Wire {
     /**
      * Build a map of local files (in /site/) that fall within the allowlist scope.
      * Returns ['relative/path' => 'git_blob_sha', ...].
+     *
+     * Hashing the entire /site/ on every deploy is O(N) in site size, not in
+     * the diff — on a 2 000-file install that's seconds of pure IO even when
+     * nothing changed. We side-step that by caching (size, mtime, sha) per
+     * path: cache hits skip the file_get_contents + sha1 entirely. mtime is
+     * updated atomically by rename(), so a deploy's own writes invalidate
+     * the relevant cache entries automatically on the next run. The cache
+     * is invalidation-free in any other direction; a missing file simply
+     * drops out of the new map.
      */
     protected function buildLocalFileMap(string $siteDir): array {
         $siteDir = rtrim($siteDir, '/') . '/';
         $map = [];
 
         if (!is_dir($siteDir)) return $map;
+
+        $cachePath = $this->cacheDir() . 'local-files.json';
+        $cache = [];
+        if (is_file($cachePath)) {
+            $decoded = @json_decode(@file_get_contents($cachePath), true);
+            if (is_array($decoded)) $cache = $decoded;
+        }
+        $freshCache = [];
 
         $iterator = new \RecursiveIteratorIterator(
             new \RecursiveDirectoryIterator($siteDir, \RecursiveDirectoryIterator::SKIP_DOTS),
@@ -1111,10 +1151,36 @@ class SiteSyncDeploy extends Wire {
 
             if (!$this->isPathAllowed($rel)) continue;
 
-            $content = file_get_contents($fullPath);
-            $blob = "blob " . strlen($content) . "\0" . $content;
-            $map[$rel] = sha1($blob);
+            $stat = @stat($fullPath);
+            if ($stat === false) continue;
+            $size  = (int)$stat['size'];
+            $mtime = (int)$stat['mtime'];
+
+            $entry = $cache[$rel] ?? null;
+            if (is_array($entry)
+                && isset($entry['sha'], $entry['size'], $entry['mtime'])
+                && (int)$entry['size']  === $size
+                && (int)$entry['mtime'] === $mtime
+            ) {
+                $sha = (string)$entry['sha'];
+            } else {
+                $content = file_get_contents($fullPath);
+                $blob = "blob " . strlen($content) . "\0" . $content;
+                $sha  = sha1($blob);
+            }
+
+            $map[$rel] = $sha;
+            $freshCache[$rel] = ['size' => $size, 'mtime' => $mtime, 'sha' => $sha];
         }
+
+        // Persist the rebuilt cache atomically. Best-effort: if the write
+        // fails (disk full, perms changed), the next deploy just pays the
+        // full hashing cost again — never a correctness issue.
+        $tmpCache = $cachePath . '.tmp';
+        if (@file_put_contents($tmpCache, json_encode($freshCache)) !== false) {
+            @rename($tmpCache, $cachePath);
+        }
+
         return $map;
     }
 
