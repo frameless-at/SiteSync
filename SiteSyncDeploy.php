@@ -392,6 +392,11 @@ class SiteSyncDeploy extends Wire {
             $this->ensureDbConnection();
             try {
                 $this->wire('modules')->refresh();
+                // Refresh succeeded → previous error (if any) is no longer
+                // relevant. Clear the banner state so an old error message
+                // doesn't keep nagging after the operator already resolved
+                // the underlying issue.
+                $this->clearRefreshError();
             } catch (\Throwable $refreshErr) {
                 $log->save('sitesync', sprintf(
                     '[refresh] FAILED (deploy itself succeeded): [%s] %s @ %s:%d',
@@ -400,6 +405,10 @@ class SiteSyncDeploy extends Wire {
                     $refreshErr->getFile(),
                     $refreshErr->getLine()
                 ));
+                // Persist a compact summary so the admin can show a banner
+                // until the next clean refresh resolves it. Stack trace is
+                // logged above and not duplicated into the config.
+                $this->recordRefreshError($refreshErr, $branch, $resolvedSha);
             }
 
             // ── 14. Post-deploy hook ──────────────────────────────────────
@@ -1286,5 +1295,39 @@ class SiteSyncDeploy extends Wire {
         $this->module->last_commit_sha = $sha;
         $this->module->last_synced     = date('c');
         $this->module->switch_history  = json_encode($history);
+    }
+
+    /**
+     * Persist a compact summary of a Modules::refresh failure so the admin can
+     * render a warning banner until the next successful refresh clears it.
+     * The full stack trace is in sitesync.txt — not duplicated here to keep
+     * the config compact.
+     */
+    protected function recordRefreshError(\Throwable $e, string $branch, string $sha): void {
+        $modules = $this->wire('modules');
+        $current = $modules->getConfig($this->module);
+        $payload = json_encode([
+            'timestamp' => date('c'),
+            'branch'    => $branch,
+            'short_sha' => substr($sha, 0, 7),
+            'class'     => get_class($e),
+            'message'   => $e->getMessage(),
+            'file'      => $e->getFile(),
+            'line'      => $e->getLine(),
+        ]);
+        $modules->saveConfig($this->module, array_merge($current, [
+            'last_refresh_error' => $payload,
+        ]));
+        $this->module->last_refresh_error = $payload;
+    }
+
+    protected function clearRefreshError(): void {
+        if ((string)$this->module->last_refresh_error === '') return;
+        $modules = $this->wire('modules');
+        $current = $modules->getConfig($this->module);
+        $modules->saveConfig($this->module, array_merge($current, [
+            'last_refresh_error' => '',
+        ]));
+        $this->module->last_refresh_error = '';
     }
 }

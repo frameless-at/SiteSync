@@ -20,6 +20,7 @@ require_once __DIR__ . '/SiteSyncDeploy.php';
  * @property int    $webhook_active
  * @property string $webhook_secret
  * @property string $webhook_held_back
+ * @property string $last_refresh_error
  * @property int    $auto_deploy_on_push
  * @property string $protected_branches
  * @property string $path_allowlist
@@ -116,11 +117,22 @@ class SiteSync extends Process {
     // =========================================================================
 
     /**
-     * Hook the webhook URL on every request. The check itself is a single
-     * cheap path comparison – no measurable overhead for non-webhook traffic.
+     * Hook the webhook URL on every request. Lives in ready() (not init())
+     * for a specific reason: PW calls init() on every autoload module in
+     * sequence, then ready() on each. Modules that attach a hook to
+     * Modules::refresh (RockMigrations is the practical example, registering
+     * triggerMigrations) do so in their own init(). If SiteSync's init()
+     * intercepted the webhook and called $modules->refresh() before the
+     * autoload loop finished, those hooks wouldn't be registered yet and
+     * a webhook auto-deploy would silently skip every refresh-driven
+     * migration. ready() runs after every autoload init has completed, so
+     * by then all refresh hooks are in place. Page routing happens later
+     * still, so the early exit() in checkWebhookRequest() is harmless.
+     *
+     * The path comparison itself is a single string compare — no measurable
+     * overhead for non-webhook traffic.
      */
-    public function init() {
-        parent::init();
+    public function ready() {
         if (!empty($this->webhook_secret)) {
             $this->checkWebhookRequest();
         }
@@ -423,6 +435,7 @@ class SiteSync extends Process {
         }
 
         $out  = $this->renderHeldBackBanner();
+        $out .= $this->renderRefreshErrorBanner();
         $out .= $this->renderBranchesTable($parsed);
         $out .= $this->renderHeaderActions($parsed);
         $out .= $this->renderSwitchHistory($parsed);
@@ -467,6 +480,50 @@ class SiteSync extends Process {
         $out .= '<div style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace;margin-top:.5em">'
               . $this->renderCompactedPaths($entry['conflicts'])
               . '</div></details>';
+        $out .= '</div>';
+        return $out;
+    }
+
+    /**
+     * Banner shown when the most recent deploy's modules->refresh() call
+     * threw — the files are on disk but downstream cache-refresh hooks
+     * (notably RockMigrations' triggerMigrations) may have aborted
+     * mid-iteration. Cleared automatically by the next clean refresh.
+     */
+    protected function renderRefreshErrorBanner(): string {
+        $raw = (string)$this->last_refresh_error;
+        if ($raw === '') return '';
+        $entry = json_decode($raw, true);
+        if (!is_array($entry) || empty($entry['message'])) return '';
+
+        $sanitizer = $this->wire('sanitizer');
+        $branch    = isset($entry['branch'])    ? $sanitizer->entities($entry['branch'])    : '';
+        $sha       = isset($entry['short_sha']) ? $sanitizer->entities($entry['short_sha']) : '';
+        $when      = !empty($entry['timestamp']) ? wireRelativeTimeStr($entry['timestamp']) : $this->_('recently');
+        $class     = isset($entry['class'])     ? $sanitizer->entities($entry['class'])     : 'Throwable';
+        $message   = isset($entry['message'])   ? $sanitizer->entities($entry['message'])   : '';
+        $file      = isset($entry['file'])      ? $sanitizer->entities($entry['file'])      : '';
+        $line      = isset($entry['line'])      ? (int)$entry['line']                       : 0;
+
+        $out  = '<div class="uk-alert uk-alert-warning" style="margin:1em 0">';
+        $out .= '<strong><i class="fa fa-exclamation-triangle"></i> '
+              . sprintf($this->_('Deploy succeeded %s, but Modules::refresh threw.'), $sanitizer->entities($when))
+              . '</strong> ';
+        $out .= sprintf(
+            $this->_('Files for commit %s on branch %s are on disk, but cache-refresh hooks (e.g. RockMigrations migrations) may not have finished.'),
+            '<code>' . $sha . '</code>',
+            '<code>' . $branch . '</code>'
+        );
+        $out .= '<br>' . $this->_('Resolve the underlying issue, then run Modules → Refresh manually. The banner clears on the next clean refresh.');
+        $out .= '<details style="margin-top:.5em"><summary style="cursor:pointer">' . $this->_('Show error') . '</summary>';
+        $out .= '<div style="margin-top:.5em;font-family:monospace;font-size:11px;background:#fafafa;padding:.5em">'
+              . '<strong>' . $class . ':</strong> ' . $message
+              . ($file !== '' ? '<br><span class="uk-text-muted">' . $file . ':' . $line . '</span>' : '')
+              . '</div>';
+        $out .= '<div class="uk-text-small uk-text-muted" style="margin-top:.5em">'
+              . $this->_('Full stack trace in Setup → Logs → sitesync.')
+              . '</div>';
+        $out .= '</details>';
         $out .= '</div>';
         return $out;
     }
