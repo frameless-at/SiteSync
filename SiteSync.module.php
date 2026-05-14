@@ -639,7 +639,7 @@ class SiteSync extends Process {
             $shaCell   = "<a href='{$commitUrl}' target='_blank' title='{$branch['sha']}'><code>{$shortSha}</code></a>";
             if (!empty($branch['message'])) {
                 $subject = strtok($branch['message'], "\n"); // first line only
-                $shaCell .= '<br><span class="uk-text-small uk-text-muted">' . $sanitizer->entities($subject) . '</span>';
+                $shaCell .= ' - <span class="uk-text-small uk-text-muted">' . $sanitizer->entities($subject) . '</span>';
             }
 
             $table->row([
@@ -651,7 +651,7 @@ class SiteSync extends Process {
             ]);
         }
 
-        return '<h3>' . $this->_('Branches') . '</h3>' . $table->render();
+        return $table->render();
     }
 
     /**
