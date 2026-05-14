@@ -125,11 +125,15 @@ Two glob-pattern lists in the module config determine which files are in scope:
 templates/**
 modules/**
 classes/**
+content/**
+RockMigrations/**
 ready.php
 init.php
 finished.php
 *.php
 ```
+
+`content/**` covers the editorial-content seed convention; `RockMigrations/**` covers the schema migration files. Both directories are scaffolded by SiteSync on install and stay empty until the operator (or a coding agent) populates them. Operators upgrading from an older version need to add these two lines manually in **Settings → Path Filters** — saved configurations are not overwritten by an updated default.
 
 **Default denylist:**
 
@@ -182,10 +186,10 @@ Between the file mutations and the post-deploy hook SiteSync calls `$modules->re
 
 For DB schema changes (fields, templates, roles), the typical pattern is RockMigrations with its config-migration files under `site/RockMigrations/{fields,templates,...}/`. Push the files, SiteSync syncs them, RockMigrations applies them on the next module refresh - no custom post-deploy hook needed.
 
-Two prerequisites:
+Notes:
 
-- Add `RockMigrations/**` to the SiteSync allowlist in **Settings → Path Filters** - the default allowlist does not cover that directory.
-- See the [RockMigrations docs](https://www.baumrock.com/en/processwire/modules/rockmigrations/docs/) for the file format. Imperative migrations in `site/migrate.php` are also supported and already covered by the default allowlist.
+- The `site/RockMigrations/` and `site/content/` directories are scaffolded automatically by SiteSync on install, and the default allowlist covers both (`RockMigrations/**`, `content/**`). On installations upgraded from an older SiteSync version, the saved path-allowlist may still need the two patterns added manually in **Settings → Path Filters**.
+- See the [RockMigrations docs](https://www.baumrock.com/en/processwire/modules/rockmigrations/docs/) for the schema-file format. Imperative migrations in `site/migrate.php` are also supported; SiteSync scaffolds that file too with a thin dispatcher that requires every PHP file under `site/content/`.
 
 Custom post-deploy hooks remain available for cases that don't fit this pattern (clearing external caches, pinging deployment monitors, etc.).
 
