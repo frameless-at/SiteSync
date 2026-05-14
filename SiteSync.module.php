@@ -1409,6 +1409,58 @@ class SiteSync extends Process {
                 $this->getSystemUser()
             ), Notice::allowMarkup);
         }
+
+        $this->scaffoldContentSeedDir();
+    }
+
+    /**
+     * Best-effort scaffold of the editorial-content seed convention used
+     * downstream of the deploy: a `site/content/` directory plus a thin
+     * dispatcher at `site/migrate.php` that requires every PHP file under
+     * `site/content/`. The dispatcher is pure PW API — no module name is
+     * referenced — but the path `site/migrate.php` is what migration
+     * engines such as RockMigrations watch by default, so a site that has
+     * one of those installed picks the seeds up automatically; a site
+     * without one just has an unused starter file.
+     *
+     * Both writes are skipped if the target already exists, so this is
+     * safe to call from ___install() repeatedly without overwriting an
+     * operator's pre-existing migrate.php or content/ directory.
+     */
+    protected function scaffoldContentSeedDir(): void {
+        $sitePath  = $this->wire('config')->paths->site;
+        $files     = $this->wire('files');
+        $contents  = $sitePath . 'content/';
+        $dispatch  = $sitePath . 'migrate.php';
+
+        if (!is_dir($contents)) {
+            if (@$files->mkdir($contents, true)) {
+                @$files->filePutContents($contents . '.gitkeep', '');
+                $this->message(sprintf($this->_('Created %s for editorial content seeds.'), 'site/content/'));
+            }
+        }
+
+        if (!is_file($dispatch)) {
+            $body = "<?php namespace ProcessWire;\n"
+                  . "\n"
+                  . "// Dispatcher for editorial-content seeds.\n"
+                  . "// Each seed file in /site/content/ is responsible for its own\n"
+                  . "// idempotency (e.g. skip-if-page-exists checks). The file lives\n"
+                  . "// at /site/migrate.php because that path is watched by typical\n"
+                  . "// PW migration engines after the schema-migration phase runs,\n"
+                  . "// so fields and templates are guaranteed in place by the time\n"
+                  . "// the seeds fire here. Without a migration engine installed,\n"
+                  . "// this file is dormant — nothing invokes it.\n"
+                  . "//\n"
+                  . "// Auto-created by SiteSync on install. Safe to edit or delete.\n"
+                  . "\n"
+                  . "foreach (glob(__DIR__ . '/content/*.php') as \$seed) {\n"
+                  . "    require_once \$seed;\n"
+                  . "}\n";
+            if (@$files->filePutContents($dispatch, $body)) {
+                $this->message(sprintf($this->_('Created %s as the content-seed dispatcher.'), 'site/migrate.php'));
+            }
+        }
     }
 
     public function ___uninstall() {
