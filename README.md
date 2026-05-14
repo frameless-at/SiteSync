@@ -10,6 +10,7 @@ SiteSync fits a specific shape of ProcessWire deployment: a single live installa
 
 **When SiteSync is the right fit:**
 
+- **AI-assisted edits from a phone** — directing a coding agent like [Claude Code](https://claude.com/claude-code) from an iOS or Android app to change templates, CSS, or migration files, pushing the diff to a feature branch, and letting SiteSync's webhook deploy the change. The full edit–push–deploy loop runs from a phone, no laptop required.
 - One ProcessWire installation that should track a single git branch, deploying via `git push` instead of FTP/rsync.
 - A site that needs to flip between `live-stable`, `staging`, and feature branches with one click, instead of maintaining parallel installations and a DB-sync workflow.
 - Shared hosting without shell access — everything runs over the GitHub REST API from PHP.
