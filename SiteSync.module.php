@@ -20,6 +20,7 @@ require_once __DIR__ . '/SiteSyncDeploy.php';
  * @property int    $webhook_active
  * @property string $webhook_secret
  * @property string $webhook_held_back
+ * @property string $last_refresh_error
  * @property int    $auto_deploy_on_push
  * @property string $protected_branches
  * @property string $path_allowlist
@@ -50,7 +51,16 @@ class SiteSync extends Process {
                 'parent' => 'setup',
                 'title' => 'SiteSync',
             ],
-            'autoload' => true,
+            // Preloaded ahead of regular autoload init phase. ProcessWire's
+            // ModulesLoader::preloadModules instantiates modules whose
+            // autoload value is >= 10000 before the normal triggerInit loop
+            // and inserts them at the head of $this->modules. triggerInit
+            // then iterates that list in storage order, so SiteSync's init()
+            // runs before every other autoload module's init() — which we
+            // need so the webhook-context user-elevation (see init()
+            // comment) is in place by the time third-party modules build
+            // their per-request state.
+            'autoload' => 10000,
             'singular' => true,
         ];
     }
@@ -116,30 +126,82 @@ class SiteSync extends Process {
     // =========================================================================
 
     /**
-     * Hook the webhook URL on every request. The check itself is a single
-     * cheap path comparison – no measurable overhead for non-webhook traffic.
+     * Detect a webhook URL on every request and, if matched, elevate the
+     * request to a superuser identity before any other autoload module's
+     * init() runs.
+     *
+     * Background: PW's bootstrap calls init() on every autoload module in
+     * sequence, then ready() on each. Modules that build per-request state
+     * conditionally on $user->isSuperuser() do so in their own init().
+     * RockMigrations is the practical example: its watchEnabled() gate
+     * checks for superuser, and if it returns false (which it does for the
+     * anonymous user a GitHub webhook arrives as), watchFiles() adds
+     * nothing to the migration watchlist. Later, when SiteSync's deploy
+     * triggers Modules::refresh, RockMigrations' triggerMigrations hook
+     * iterates an empty watchlist and silently does nothing — exactly the
+     * "webhook deployed files but migrations didn't run" symptom seen on
+     * live installations.
+     *
+     * The fix is to escalate to a superuser identity early enough that
+     * every subsequent autoload module's init() sees the elevated context.
+     * SiteSync declares autoload=10000 in getModuleInfo, which puts it in
+     * ProcessWire's preloadModules path; preloaded modules are instantiated
+     * before the normal autoload init loop and are stored at the head of
+     * $this->modules. triggerInit then iterates that array in storage
+     * order, so this init() runs first.
+     *
+     * The signature check stays in handleWebhookRequest() below — a
+     * non-webhook hit or a missing-signature request still elevates here,
+     * but ready() then rejects it with 403 before any deploy work runs,
+     * and the elevation itself produces no output that could leak to the
+     * caller. The trade-off: any module whose init()-time behaviour is
+     * looser for superusers (verbose logging in some dev tools, etc.) is
+     * affected for an unauthenticated webhook URL hit. Acceptable in
+     * exchange for the generic, RM-agnostic fix.
      */
     public function init() {
         parent::init();
-        if (!empty($this->webhook_secret)) {
-            $this->checkWebhookRequest();
+        if (empty($this->webhook_secret)) return;
+        if (!$this->isWebhookUrl()) return;
+
+        $users = $this->wire('users');
+        $superuser = $users->get('sort=id, roles=superuser');
+        if (!$superuser || !$superuser->id) {
+            $this->wire('log')->save('sitesync',
+                '[webhook] No superuser account available to elevate the request; '
+                . 'autoload modules that gate init on isSuperuser() (e.g. migration '
+                . 'engines that build a watchlist) will skip their setup, and any '
+                . 'cache-refresh that depends on them will be a no-op until a logged-in '
+                . 'superuser triggers a manual Modules → Refresh.'
+            );
+            return;
         }
+        $users->setCurrentUser($superuser);
     }
 
     /**
-     * Match the request path against /sitesync-webhook/ and hand off to the
-     * payload handler. Runs before PW page routing so we can reply with raw
-     * JSON and exit cleanly.
+     * Hand off to the webhook payload handler. Runs in ready() — i.e. after
+     * every autoload module's init() has completed — so $modules->refresh()
+     * fires the full hook chain on per-request state that's already been
+     * built (see init() comment for why that matters).
      */
-    protected function checkWebhookRequest(): void {
-        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
-        if ($path === null) return;
-        $path = rtrim($path, '/') . '/';
-        $expected = rtrim($this->wire('config')->urls->root, '/') . '/sitesync-webhook/';
-        if ($path !== $expected) return;
-
+    public function ready() {
+        if (empty($this->webhook_secret)) return;
+        if (!$this->isWebhookUrl()) return;
         $this->handleWebhookRequest();
         exit;
+    }
+
+    /**
+     * Cheap exact-match check for the webhook URL. Used twice — in init()
+     * to gate the user elevation, and in ready() to gate the deploy.
+     */
+    protected function isWebhookUrl(): bool {
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+        if ($path === null) return false;
+        $path = rtrim($path, '/') . '/';
+        $expected = rtrim($this->wire('config')->urls->root, '/') . '/sitesync-webhook/';
+        return $path === $expected;
     }
 
     /**
@@ -423,6 +485,7 @@ class SiteSync extends Process {
         }
 
         $out  = $this->renderHeldBackBanner();
+        $out .= $this->renderRefreshErrorBanner();
         $out .= $this->renderBranchesTable($parsed);
         $out .= $this->renderHeaderActions($parsed);
         $out .= $this->renderSwitchHistory($parsed);
@@ -467,6 +530,50 @@ class SiteSync extends Process {
         $out .= '<div style="max-height:18em;overflow:auto;font-size:11px;background:#fafafa;padding:.5em;font-family:monospace;margin-top:.5em">'
               . $this->renderCompactedPaths($entry['conflicts'])
               . '</div></details>';
+        $out .= '</div>';
+        return $out;
+    }
+
+    /**
+     * Banner shown when the most recent deploy's modules->refresh() call
+     * threw — the files are on disk but downstream cache-refresh hooks
+     * (notably RockMigrations' triggerMigrations) may have aborted
+     * mid-iteration. Cleared automatically by the next clean refresh.
+     */
+    protected function renderRefreshErrorBanner(): string {
+        $raw = (string)$this->last_refresh_error;
+        if ($raw === '') return '';
+        $entry = json_decode($raw, true);
+        if (!is_array($entry) || empty($entry['message'])) return '';
+
+        $sanitizer = $this->wire('sanitizer');
+        $branch    = isset($entry['branch'])    ? $sanitizer->entities($entry['branch'])    : '';
+        $sha       = isset($entry['short_sha']) ? $sanitizer->entities($entry['short_sha']) : '';
+        $when      = !empty($entry['timestamp']) ? wireRelativeTimeStr($entry['timestamp']) : $this->_('recently');
+        $class     = isset($entry['class'])     ? $sanitizer->entities($entry['class'])     : 'Throwable';
+        $message   = isset($entry['message'])   ? $sanitizer->entities($entry['message'])   : '';
+        $file      = isset($entry['file'])      ? $sanitizer->entities($entry['file'])      : '';
+        $line      = isset($entry['line'])      ? (int)$entry['line']                       : 0;
+
+        $out  = '<div class="uk-alert uk-alert-warning" style="margin:1em 0">';
+        $out .= '<strong><i class="fa fa-exclamation-triangle"></i> '
+              . sprintf($this->_('Deploy succeeded %s, but Modules::refresh threw.'), $sanitizer->entities($when))
+              . '</strong> ';
+        $out .= sprintf(
+            $this->_('Files for commit %s on branch %s are on disk, but cache-refresh hooks (e.g. RockMigrations migrations) may not have finished.'),
+            '<code>' . $sha . '</code>',
+            '<code>' . $branch . '</code>'
+        );
+        $out .= '<br>' . $this->_('Resolve the underlying issue, then run Modules → Refresh manually. The banner clears on the next clean refresh.');
+        $out .= '<details style="margin-top:.5em"><summary style="cursor:pointer">' . $this->_('Show error') . '</summary>';
+        $out .= '<div style="margin-top:.5em;font-family:monospace;font-size:11px;background:#fafafa;padding:.5em">'
+              . '<strong>' . $class . ':</strong> ' . $message
+              . ($file !== '' ? '<br><span class="uk-text-muted">' . $file . ':' . $line . '</span>' : '')
+              . '</div>';
+        $out .= '<div class="uk-text-small uk-text-muted" style="margin-top:.5em">'
+              . $this->_('Full stack trace in Setup → Logs → sitesync.')
+              . '</div>';
+        $out .= '</details>';
         $out .= '</div>';
         return $out;
     }
@@ -1301,6 +1408,58 @@ class SiteSync extends Process {
                 substr(sprintf('%o', fileperms($siteDir)), -4),
                 $this->getSystemUser()
             ), Notice::allowMarkup);
+        }
+
+        $this->scaffoldContentSeedDir();
+    }
+
+    /**
+     * Best-effort scaffold of the editorial-content seed convention used
+     * downstream of the deploy: a `site/content/` directory plus a thin
+     * dispatcher at `site/migrate.php` that requires every PHP file under
+     * `site/content/`. The dispatcher is pure PW API — no module name is
+     * referenced — but the path `site/migrate.php` is what migration
+     * engines such as RockMigrations watch by default, so a site that has
+     * one of those installed picks the seeds up automatically; a site
+     * without one just has an unused starter file.
+     *
+     * Both writes are skipped if the target already exists, so this is
+     * safe to call from ___install() repeatedly without overwriting an
+     * operator's pre-existing migrate.php or content/ directory.
+     */
+    protected function scaffoldContentSeedDir(): void {
+        $sitePath  = $this->wire('config')->paths->site;
+        $files     = $this->wire('files');
+        $contents  = $sitePath . 'content/';
+        $dispatch  = $sitePath . 'migrate.php';
+
+        if (!is_dir($contents)) {
+            if (@$files->mkdir($contents, true)) {
+                @$files->filePutContents($contents . '.gitkeep', '');
+                $this->message(sprintf($this->_('Created %s for editorial content seeds.'), 'site/content/'));
+            }
+        }
+
+        if (!is_file($dispatch)) {
+            $body = "<?php namespace ProcessWire;\n"
+                  . "\n"
+                  . "// Dispatcher for editorial-content seeds.\n"
+                  . "// Each seed file in /site/content/ is responsible for its own\n"
+                  . "// idempotency (e.g. skip-if-page-exists checks). The file lives\n"
+                  . "// at /site/migrate.php because that path is watched by typical\n"
+                  . "// PW migration engines after the schema-migration phase runs,\n"
+                  . "// so fields and templates are guaranteed in place by the time\n"
+                  . "// the seeds fire here. Without a migration engine installed,\n"
+                  . "// this file is dormant — nothing invokes it.\n"
+                  . "//\n"
+                  . "// Auto-created by SiteSync on install. Safe to edit or delete.\n"
+                  . "\n"
+                  . "foreach (glob(__DIR__ . '/content/*.php') as \$seed) {\n"
+                  . "    require_once \$seed;\n"
+                  . "}\n";
+            if (@$files->filePutContents($dispatch, $body)) {
+                $this->message(sprintf($this->_('Created %s as the content-seed dispatcher.'), 'site/migrate.php'));
+            }
         }
     }
 
