@@ -423,7 +423,7 @@ class SiteSync extends Process {
         }
 
         $out  = $this->renderHeldBackBanner();
-        $out .= $this->renderRepoStatus($parsed);
+        $out .= $this->renderHeaderActions($parsed);
         $out .= $this->renderBranchesTable($parsed);
         $out .= $this->renderSwitchHistory($parsed);
         $out .= $this->renderRateLimit();
@@ -472,64 +472,17 @@ class SiteSync extends Process {
     }
 
     /**
-     * Top of the main page: a definition-list summary of the connected
-     * repository, plus a single right-aligned action bar (Settings + Webhook
-     * Credentials). Replaces the previous one-row table that wasted space
-     * with sortable headers on a single record.
+     * Single header bar above the branches table: repository link on the
+     * left (the only repo-level fact that isn't visible elsewhere on the
+     * page; active branch, last commit, and last deploy are all in the
+     * branches table or the recent-deploys table below), and the action
+     * group on the right (Settings + Webhook Credentials modal trigger).
+     *
+     * Called both from the main page (with a $parsed repo array) and from
+     * the "no repo configured" early-return path (with $parsed = null); in
+     * the latter case the left side is empty and only the actions show.
      */
-    protected function renderRepoStatus(array $parsed): string {
-        $sanitizer = $this->wire('sanitizer');
-        $owner = $sanitizer->entities($parsed['owner']);
-        $repo  = $sanitizer->entities($parsed['repo']);
-        $repoUrl = "https://github.com/{$owner}/{$repo}";
-
-        $activeBranch = $this->active_branch
-            ? $sanitizer->entities($this->active_branch)
-            : '<em class="uk-text-muted">' . $this->_('not deployed yet') . '</em>';
-        $lastSha = $this->last_commit_sha
-            ? sprintf('<a href="https://github.com/%s/%s/commit/%s" target="_blank"><code>%s</code></a>',
-                $owner, $repo,
-                $sanitizer->entities($this->last_commit_sha),
-                substr($this->last_commit_sha, 0, 7))
-            : '<span class="uk-text-muted">–</span>';
-        // last_synced is persisted as an ISO-8601 string (date('c')). Pass it
-        // through unchanged for the <time datetime> attribute and let
-        // wireRelativeTimeStr() parse it for the visible label.
-        $lastSynced = $this->last_synced
-            ? sprintf('<time datetime="%s">%s</time>',
-                $sanitizer->entities((string)$this->last_synced),
-                wireRelativeTimeStr($this->last_synced))
-            : '<span class="uk-text-muted">' . $this->_('never') . '</span>';
-
-        $webhookBadge = !empty($this->webhook_active)
-            ? ' <span style="background:#1565C0;color:#fff;padding:2px 6px;border-radius:3px;font-size:11px"><i class="fa fa-bolt"></i> webhook</span>'
-            : '';
-
-        $rows = [
-            $this->_('Repository')      => "<a href='{$repoUrl}' target='_blank'><i class='fa fa-github'></i> {$owner}/{$repo}</a>",
-            $this->_('Active branch')   => $activeBranch . $webhookBadge,
-            $this->_('Commit')          => $lastSha,
-            $this->_('Last deploy')     => $lastSynced,
-        ];
-
-        $out = '<dl class="sitesync-summary" style="display:grid;grid-template-columns:max-content 1fr;column-gap:2em;row-gap:.4em;margin:1em 0;padding:1em 1.25em;background:#f5f5f5;border-radius:3px">';
-        foreach ($rows as $label => $value) {
-            $out .= '<dt style="font-weight:600;color:#555">' . $label . '</dt>';
-            $out .= '<dd style="margin:0">' . $value . '</dd>';
-        }
-        $out .= '</dl>';
-
-        $out .= $this->renderHeaderActions();
-
-        return $out;
-    }
-
-    /**
-     * Right-aligned action bar above the branches table: Settings link to
-     * jump to the module configuration, plus the Webhook Credentials modal
-     * trigger. Both grouped so they read as a coherent header.
-     */
-    protected function renderHeaderActions(): string {
+    protected function renderHeaderActions(?array $parsed = null): string {
         $modules   = $this->wire('modules');
         $sanitizer = $this->wire('sanitizer');
         $configUrl = $modules->getModuleEditUrl($this);
@@ -564,9 +517,28 @@ class SiteSync extends Process {
         $modalContent .= $this->_('Content type: application/json — Events: Just the push event');
         $modalContent .= '</div>';
 
-        $out  = '<div style="display:flex;align-items:center;justify-content:flex-end;gap:1.5em;margin:1em 0">';
+        // Left: repo link (when known) so the operator can confirm at a
+        // glance which GitHub repo this installation tracks. Right: action
+        // group. space-between handles the layout when only one side is
+        // populated (the empty <span/> keeps the actions right-aligned in
+        // the no-repo case).
+        $repoLink = '';
+        if ($parsed !== null) {
+            $owner = $sanitizer->entities($parsed['owner']);
+            $repo  = $sanitizer->entities($parsed['repo']);
+            $repoUrl = "https://github.com/{$owner}/{$repo}";
+            $repoLink = sprintf(
+                '<a href="%s" target="_blank"><i class="fa fa-github"></i> %s/%s</a>',
+                $repoUrl, $owner, $repo
+            );
+        }
+
+        $out  = '<div style="display:flex;align-items:center;justify-content:space-between;gap:1.5em;margin:1em 0;flex-wrap:wrap">';
+        $out .= '<span>' . $repoLink . '</span>';
+        $out .= '<span style="display:inline-flex;gap:1.5em">';
         $out .= sprintf('<a href="%s"><i class="fa fa-cog"></i> %s</a>', $configUrl, $this->_('Settings'));
         $out .= '<a href="#sitesync-webhook-modal" uk-toggle><i class="fa fa-bolt"></i> ' . $this->_('Webhook Credentials') . '</a>';
+        $out .= '</span>';
         $out .= '</div>';
 
         $out .= '<div id="sitesync-webhook-modal" uk-modal>';
