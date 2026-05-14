@@ -51,7 +51,16 @@ class SiteSync extends Process {
                 'parent' => 'setup',
                 'title' => 'SiteSync',
             ],
-            'autoload' => true,
+            // Preloaded ahead of regular autoload init phase. ProcessWire's
+            // ModulesLoader::preloadModules instantiates modules whose
+            // autoload value is >= 10000 before the normal triggerInit loop
+            // and inserts them at the head of $this->modules. triggerInit
+            // then iterates that list in storage order, so SiteSync's init()
+            // runs before every other autoload module's init() — which we
+            // need so the webhook-context user-elevation (see init()
+            // comment) is in place by the time third-party modules build
+            // their per-request state.
+            'autoload' => 10000,
             'singular' => true,
         ];
     }
@@ -117,41 +126,82 @@ class SiteSync extends Process {
     // =========================================================================
 
     /**
-     * Hook the webhook URL on every request. Lives in ready() (not init())
-     * for a specific reason: PW calls init() on every autoload module in
-     * sequence, then ready() on each. Modules that attach a hook to
-     * Modules::refresh (RockMigrations is the practical example, registering
-     * triggerMigrations) do so in their own init(). If SiteSync's init()
-     * intercepted the webhook and called $modules->refresh() before the
-     * autoload loop finished, those hooks wouldn't be registered yet and
-     * a webhook auto-deploy would silently skip every refresh-driven
-     * migration. ready() runs after every autoload init has completed, so
-     * by then all refresh hooks are in place. Page routing happens later
-     * still, so the early exit() in checkWebhookRequest() is harmless.
+     * Detect a webhook URL on every request and, if matched, elevate the
+     * request to a superuser identity before any other autoload module's
+     * init() runs.
      *
-     * The path comparison itself is a single string compare — no measurable
-     * overhead for non-webhook traffic.
+     * Background: PW's bootstrap calls init() on every autoload module in
+     * sequence, then ready() on each. Modules that build per-request state
+     * conditionally on $user->isSuperuser() do so in their own init().
+     * RockMigrations is the practical example: its watchEnabled() gate
+     * checks for superuser, and if it returns false (which it does for the
+     * anonymous user a GitHub webhook arrives as), watchFiles() adds
+     * nothing to the migration watchlist. Later, when SiteSync's deploy
+     * triggers Modules::refresh, RockMigrations' triggerMigrations hook
+     * iterates an empty watchlist and silently does nothing — exactly the
+     * "webhook deployed files but migrations didn't run" symptom seen on
+     * live installations.
+     *
+     * The fix is to escalate to a superuser identity early enough that
+     * every subsequent autoload module's init() sees the elevated context.
+     * SiteSync declares autoload=10000 in getModuleInfo, which puts it in
+     * ProcessWire's preloadModules path; preloaded modules are instantiated
+     * before the normal autoload init loop and are stored at the head of
+     * $this->modules. triggerInit then iterates that array in storage
+     * order, so this init() runs first.
+     *
+     * The signature check stays in handleWebhookRequest() below — a
+     * non-webhook hit or a missing-signature request still elevates here,
+     * but ready() then rejects it with 403 before any deploy work runs,
+     * and the elevation itself produces no output that could leak to the
+     * caller. The trade-off: any module whose init()-time behaviour is
+     * looser for superusers (verbose logging in some dev tools, etc.) is
+     * affected for an unauthenticated webhook URL hit. Acceptable in
+     * exchange for the generic, RM-agnostic fix.
      */
-    public function ready() {
-        if (!empty($this->webhook_secret)) {
-            $this->checkWebhookRequest();
+    public function init() {
+        parent::init();
+        if (empty($this->webhook_secret)) return;
+        if (!$this->isWebhookUrl()) return;
+
+        $users = $this->wire('users');
+        $superuser = $users->get('sort=id, roles=superuser');
+        if (!$superuser || !$superuser->id) {
+            $this->wire('log')->save('sitesync',
+                '[webhook] No superuser account available to elevate the request; '
+                . 'autoload modules that gate init on isSuperuser() (e.g. migration '
+                . 'engines that build a watchlist) will skip their setup, and any '
+                . 'cache-refresh that depends on them will be a no-op until a logged-in '
+                . 'superuser triggers a manual Modules → Refresh.'
+            );
+            return;
         }
+        $users->setCurrentUser($superuser);
     }
 
     /**
-     * Match the request path against /sitesync-webhook/ and hand off to the
-     * payload handler. Runs before PW page routing so we can reply with raw
-     * JSON and exit cleanly.
+     * Hand off to the webhook payload handler. Runs in ready() — i.e. after
+     * every autoload module's init() has completed — so $modules->refresh()
+     * fires the full hook chain on per-request state that's already been
+     * built (see init() comment for why that matters).
      */
-    protected function checkWebhookRequest(): void {
-        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
-        if ($path === null) return;
-        $path = rtrim($path, '/') . '/';
-        $expected = rtrim($this->wire('config')->urls->root, '/') . '/sitesync-webhook/';
-        if ($path !== $expected) return;
-
+    public function ready() {
+        if (empty($this->webhook_secret)) return;
+        if (!$this->isWebhookUrl()) return;
         $this->handleWebhookRequest();
         exit;
+    }
+
+    /**
+     * Cheap exact-match check for the webhook URL. Used twice — in init()
+     * to gate the user elevation, and in ready() to gate the deploy.
+     */
+    protected function isWebhookUrl(): bool {
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+        if ($path === null) return false;
+        $path = rtrim($path, '/') . '/';
+        $expected = rtrim($this->wire('config')->urls->root, '/') . '/sitesync-webhook/';
+        return $path === $expected;
     }
 
     /**
