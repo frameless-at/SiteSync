@@ -423,8 +423,8 @@ class SiteSync extends Process {
         }
 
         $out  = $this->renderHeldBackBanner();
-        $out .= $this->renderHeaderActions($parsed);
         $out .= $this->renderBranchesTable($parsed);
+        $out .= $this->renderHeaderActions($parsed);
         $out .= $this->renderSwitchHistory($parsed);
         $out .= $this->renderRateLimit();
 
