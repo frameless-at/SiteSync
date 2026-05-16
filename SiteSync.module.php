@@ -806,12 +806,13 @@ class SiteSync extends Process {
                     wireDate('Y-m-d H:i', $tsUnix),
                     wireRelativeTimeStr($entry['timestamp']))
                 : $emptyMuted;
-            $shaShort = !empty($entry['to_sha']) ? '<code>' . substr($entry['to_sha'], 0, 7) . '</code>' : '';
-            $title    = !empty($entry['to_commit_title']) ? $sanitizer->entities($entry['to_commit_title']) : '';
-            if ($shaShort !== '' && $title !== '') {
-                $sha = $shaShort . ' ' . $title;
-            } elseif ($shaShort !== '') {
-                $sha = $shaShort;
+            if (!empty($entry['to_sha'])) {
+                $shortSha  = substr($entry['to_sha'], 0, 7);
+                $commitUrl = "https://github.com/{$parsed['owner']}/{$parsed['repo']}/commit/{$entry['to_sha']}";
+                $sha = "<a href='{$commitUrl}' target='_blank' title='{$entry['to_sha']}'><code>{$shortSha}</code></a>";
+                if (!empty($entry['to_commit_title'])) {
+                    $sha .= ' - <span class="uk-text-small uk-text-muted">' . $sanitizer->entities($entry['to_commit_title']) . '</span>';
+                }
             } else {
                 $sha = $emptyMuted;
             }
