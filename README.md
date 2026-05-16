@@ -190,6 +190,7 @@ Notes:
 
 - The `site/RockMigrations/` and `site/content/` directories are scaffolded automatically by SiteSync on install, and the default allowlist covers both (`RockMigrations/**`, `content/**`). On installations upgraded from an older SiteSync version, the saved path-allowlist may still need the two patterns added manually in **Settings → Path Filters**.
 - See the [RockMigrations docs](https://www.baumrock.com/en/processwire/modules/rockmigrations/docs/) for the schema-file format. Imperative migrations in `site/migrate.php` are also supported; SiteSync scaffolds that file too with a thin dispatcher that requires every PHP file under `site/content/`.
+- For sites where AI coding agents (Claude Code, Cursor, etc.) push to feature branches, the `agent-templates/` directory in this repository ships `AGENTS.md` and `CLAUDE.md` templates documenting the branch-discipline, RockMigrations schema convention, and content-seed pattern. Copy them to the consuming site's project root.
 
 Custom post-deploy hooks remain available for cases that don't fit this pattern (clearing external caches, pinging deployment monitors, etc.).
 
