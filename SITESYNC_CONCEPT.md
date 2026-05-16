@@ -247,13 +247,15 @@ A hotfix applied directly on the server can't be silently overwritten by a later
 
 ## Install scaffolding
 
-`___install()` performs three best-effort writes:
+`___install()` performs five best-effort writes:
 
 1. **Webhook secret.** Auto-generated 32-byte hex string written to `webhook_secret` if empty.
 2. **`site/content/` directory.** Created with a `.gitkeep` if absent.
 3. **`site/migrate.php`.** Created with a thin dispatcher that `require_once`s every PHP file under `site/content/`. The path is what typical PW migration engines (notably RockMigrations) watch by default, so a site that has one of those installed picks the seeds up automatically; without one, the file is dormant.
+4. **`site/RockMigrations/` directory.** Created with `fields/`, `templates/`, `roles/`, and `permissions/` subdirectories, each holding a `.gitkeep`. RockMigrations itself reads from these paths but does not create them, so without this scaffold the operator would need to mkdir them by hand before saving the first config file.
+5. **`AGENTS.md` and `CLAUDE.md` at the PW installation root.** Copied from `agent-templates/`, only if no file with that name already exists.
 
-All three are idempotent – pre-existing files / directories are left untouched, so re-installing the module on a populated site doesn't overwrite operator content.
+All writes are idempotent – pre-existing files / directories are left untouched, so re-installing the module on a populated site doesn't overwrite operator content.
 
 ---
 
