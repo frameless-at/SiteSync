@@ -21,6 +21,42 @@ Combined with [RockMigrations](https://github.com/baumrock/RockMigrations) (sche
 - **Safe hotfixes.** A direct edit on the server (an emergency typo fix, a one-line debug log) is tracked: the next webhook push to the same path is held back with a clear admin banner until the operator pushes the local change. No silent overwrites.
 - **Non-developer operators.** Branch switching, rollback, and snapshot restore all happen through the PW admin UI. Git knowledge is optional for the people running the site day-to-day.
 
+## Working with coding agents
+
+SiteSync ships agent-instruction templates that turn an AI coding agent (Claude Code, Cursor, OpenAI Codex, …) into a viable site collaborator: the agent reads the conventions, edits files on a feature branch, you deploy via the SiteSync admin when the diff looks right.
+
+### What gets installed
+
+On module install SiteSync copies two templates from `agent-templates/` to the ProcessWire installation root, skipping any file that already exists there:
+
+- **`AGENTS.md`** – universal agent instructions: branch discipline (never push to the active branch), RockMigrations schema-as-config under `site/RockMigrations/`, editorial seeds and patches under `site/content/`, and ProcessWire idioms (namespace, sanitizer, image sizing, hooks, `Pageimage` vs. `Pageimages`).
+- **`CLAUDE.md`** – Claude Code-specific addendum that defers to `AGENTS.md` and lists SiteSync's state surfaces (admin Setup page, `sitesync.txt` log channel, `managed-files.json`).
+
+Commit both with the rest of the site repository. From then on any agent opening the repo finds them automatically.
+
+### What you can hand to an agent
+
+Anything that maps to files in `/site/`:
+
+- **Schema work** – *"Add a `blog_article` template with hero image, body images, subtitle, and tags."* The agent writes config files under `site/RockMigrations/fields/` and `site/RockMigrations/templates/`; the next Switch applies them on the refresh hook.
+- **Templates and styling** – *"Build a single-column article view with a full-width header image."* The agent writes the PHP and CSS files.
+- **Content seeding** – *"Create three seed articles about X, Y, Z under `site/content/`."* Idempotent guards in the seeds mean a re-deploy never duplicates them.
+- **Editorial patches** – *"Rename the 'Blog' page to 'Articles'."* The agent writes a cache-gated `99-patch-…-vN.php` that runs once and then skips.
+- **Bug fixes and refactors** – same loop, just smaller diffs.
+
+### The loop
+
+1. **Brief the agent** in plain language. The agent reads `AGENTS.md` / `CLAUDE.md` from the repo root.
+2. **Agent works on a feature branch** (`claude/<task>`, `feature/<name>`, or a branch you name explicitly – never the active deploy branch). First push opens a draft PR against `main`, or whichever PR target you've set.
+3. **The branch surfaces in the SiteSync admin** in the Branches table.
+4. **You review the diff on GitHub.** Phone or laptop – same PR review you'd do for any change.
+5. **Click Switch in the admin.** SiteSync deploys atomically, RockMigrations applies schema changes on the module refresh, content seeds run if they're new and pass their idempotency guards. The Recent deploys row then shows the commit title alongside the short SHA.
+6. **Webhook auto-deploys subsequent pushes** to that branch once it's the active one and `auto_deploy_on_push` is enabled.
+
+### Updating the conventions
+
+`agent-templates/` is versioned with the module. The install-time copy is one-shot (skips existing files at the PW root), so updates aren't auto-merged into your committed `AGENTS.md` / `CLAUDE.md`. To pull in changes, diff your committed versions against the current `agent-templates/` in this repository and cherry-pick what's relevant.
+
 ## Features
 
 - **Atomic branch switching** with file-level diff - only changed blobs travel.
