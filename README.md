@@ -29,12 +29,6 @@ Combined with [RockMigrations](https://www.baumrock.com/en/processwire/modules/r
 - Works on shared hosting with no shell access.
 - Authentication is a fine-grained GitHub PAT scoped to one repository; no SSH keys, no deploy users.
 
-### When SiteSync is *not* the right fit
-
-- **n:n module-to-repo workflows** – use [GitSync](https://github.com/frameless-at/gitsync) (one repo per module, multiple sites pulling).
-- **Multiple PW installations mirroring the same repository.** SiteSync is strictly 1:1; for fleet deployments use a real CI/CD pipeline.
-- **Assets / uploads in the deploy.** `site/assets/` is excluded by design – media stays where the editor uploaded it.
-
 ## Features
 
 - **Atomic branch switching** with file-level diff - only changed blobs travel.
