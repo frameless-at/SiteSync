@@ -6,21 +6,34 @@ SiteSync maps one ProcessWire installation to one GitHub repository (1:1). The a
 
 ## Purpose
 
-SiteSync fits a specific shape of ProcessWire deployment: a single live installation that should track a git branch, on hosting where `git push` is the deploy mechanism and there is no CI runner, no `git` binary on the server, and possibly no shell access at all.
+SiteSync turns a single ProcessWire installation into a **git-deployed site**: every change to `/site/` – template, stylesheet, schema migration, content seed – lives on a branch in GitHub, and a Switch / Sync now / webhook delivery brings that branch into production atomically. The DB stays where it is; only the filesystem is mirrored, and only the paths SiteSync was asked to manage.
 
-**When SiteSync is the right fit:**
+The 1:1 mapping (one site, one repo) is the point, not a limitation: the active commit's tree IS the deployed state, so rollback is "switch to a previous SHA", staging is "branch + dedicated SiteSync install", and a code review on GitHub is also a deployment review.
 
-- **AI-assisted edits from a phone** – directing a coding agent like [Claude Code](https://claude.com/claude-code) from an iOS or Android app to change templates, CSS, or migration files, pushing the diff to a feature branch, and letting SiteSync's webhook deploy the change. The full edit-push-deploy loop runs from a phone, no laptop required.
-- One ProcessWire installation that should track a single git branch, deploying via `git push` instead of FTP/rsync.
-- A site that needs to flip between `live-stable`, `staging`, and feature branches with one click, instead of maintaining parallel installations and a DB-sync workflow.
-- Shared hosting without shell access – everything runs over the GitHub REST API from PHP.
-- A workflow where a non-developer operator deploys and rolls back through the admin UI, without using `git` on the command line.
+### What you can build with it
 
-**When SiteSync is *not* the right fit:**
+Combined with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) (schema-as-config under `site/RockMigrations/`) and the editorial-seed convention under `site/content/` – both scaffolded on install – the same git-deploy flow covers far more than file syncing:
 
-- Deployments that need DB schema changes coordinated atomically with code – combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/), see [Combining with RockMigrations](#combining-with-rockmigrations).
-- n:n module-to-repo workflows – use [GitSync](https://github.com/frameless-at/gitsync).
-- Setups where multiple ProcessWire installations should mirror the same repository – SiteSync is strictly 1:1.
+- **Schema deploys.** Fields, templates, roles, and permissions are config files in the repo. A branch that adds `blog_index` + `blog_article` templates plus their fields, when switched, applies all of that to the DB on the next module refresh. The diff IS the migration; no imperative scripts.
+- **Module rollout.** PW modules live under `/site/modules/`, so adding or upgrading one is just files on a branch. After the deploy `$modules->refresh()` picks them up.
+- **First-run bootstrap.** A fresh PW install with an empty DB, plus the right branch + RockMigrations + `site/content/` seeds, produces a complete site after one Switch.
+- **Editorial patches that ride with code.** When a content fix really needs to travel in the repo (renaming a section, correcting a seeded copy-block), a cache-gated patch in `site/content/99-patch-…-vN.php` runs once and skips on every subsequent deploy.
+- **AI-assisted authoring, end to end.** Direct a coding agent (Claude Code, Cursor, …) from wherever you happen to be: ask it to add a template, design a stylesheet, write a migration, draft article content. The agent pushes its proposal to a feature branch; the branch surfaces in the SiteSync admin as *updates available*; reviewing the diff on GitHub and tapping Switch finishes the loop. In practice this has produced a complete blog – schema, templates, styling, functionality, and seed articles – built end-to-end on a test installation from the iOS Claude app alone, without a laptop in the loop.
+- **Safe hotfixes.** A direct edit on the server (an emergency typo fix, a one-line debug log) is tracked: the next webhook push to the same path is held back with a clear admin banner until the operator pushes the local change. No silent overwrites.
+- **Non-developer operators.** Branch switching, rollback, and snapshot restore all happen through the PW admin UI. Git knowledge is optional for the people running the site day-to-day.
+
+### Hosting shape this targets
+
+- No CI runner needed – no GitHub Actions, no deploy scripts.
+- No `git` binary on the server. Everything goes over the GitHub REST API from PHP.
+- Works on shared hosting with no shell access.
+- Authentication is a fine-grained GitHub PAT scoped to one repository; no SSH keys, no deploy users.
+
+### When SiteSync is *not* the right fit
+
+- **n:n module-to-repo workflows** – use [GitSync](https://github.com/frameless-at/gitsync) (one repo per module, multiple sites pulling).
+- **Multiple PW installations mirroring the same repository.** SiteSync is strictly 1:1; for fleet deployments use a real CI/CD pipeline.
+- **Assets / uploads in the deploy.** `site/assets/` is excluded by design – media stays where the editor uploaded it.
 
 ## Features
 
