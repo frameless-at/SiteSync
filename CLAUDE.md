@@ -6,7 +6,7 @@ Read `SITESYNC_CONCEPT.md` first for the architectural rationale (tracked sync, 
 
 ## What this is
 
-A ProcessWire **Process module** that deploys `/site/` from a GitHub branch. One PW installation maps to one GitHub repo (1:1). Companion to – but independent of – [GitSync](https://github.com/frameless-at/gitsync) (which is n:n for module repos). No build step, no test suite, no Composer dependencies; everything is plain PHP that PW autoloads when the module is installed under `/site/modules/SiteSync/`.
+A ProcessWire **Process module** that deploys `/site/` from a GitHub branch. Single-target: one active repository per installation at a time, deploying the whole `/site/`. Companion to – but independent of – [GitSync](https://github.com/frameless-at/gitsync), which holds many per-module repo bindings concurrently. No build step, no test suite, no Composer dependencies; everything is plain PHP that PW autoloads when the module is installed under `/site/modules/SiteSync/`.
 
 ## Files (the only four that matter)
 

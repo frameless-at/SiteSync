@@ -8,7 +8,9 @@ require_once __DIR__ . '/SiteSyncDeploy.php';
 /**
  * SiteSync – Branch-based deployment of /site/ via GitHub.
  *
- * Maps one ProcessWire installation to one GitHub repository (1:1).
+ * Single-target: deploys the whole /site/ from the configured GitHub
+ * repository at any given time. The binding is a config setting,
+ * not a permanent pairing.
  * Deploy = atomic switch of /site/ to the chosen branch.
  *
  * @property string $github_token
@@ -269,7 +271,8 @@ class SiteSync extends Process {
             return;
         }
 
-        // Match configured repo (1:1 mapping for SiteSync).
+        // Match the currently configured repo – webhook deliveries from any
+        // other repository are ignored.
         $configured = $this->parseRepoUrl((string)$this->repo_url);
         if (!$configured) {
             http_response_code(200);
@@ -659,7 +662,7 @@ class SiteSync extends Process {
     }
 
     /**
-     * Branches table (1:1 GitSync, but action = "Switch")
+     * Branches table – mirrors GitSync's layout, but the row action is "Switch"
      */
     protected function renderBranchesTable(array $parsed): string {
         $modules = $this->wire('modules');

@@ -19,7 +19,7 @@ If something breaks: Switch back to `live-stable`. The site is fine again.
 ## Scope
 
 ### What the module does
-- Maps **one PW installation** to **one GitHub repo** (1:1, in contrast to GitSync's n:n).
+- Deploys the **whole `/site/`** from a **single configured GitHub repository** at any given time. In contrast to GitSync, which manages many per-module repo bindings on the same installation concurrently, SiteSync holds one active repo binding for `/site/` as a whole. The binding is a config setting – pointing the installation at a different repository (and resetting the DB if needed) is a regular operation, not a one-shot pairing.
 - Lists every branch of the repo in the admin – with status (active / updates available / not deployed).
 - **Branch switch** = atomic deploy: the currently active branch's files are replaced by the chosen branch's files.
 - Differential sync via git blob-SHA comparison.

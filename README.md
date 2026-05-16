@@ -2,13 +2,13 @@
 
 Branch-based deployment for ProcessWire installations via GitHub. Standalone companion to [GitSync](https://github.com/frameless-at/gitsync).
 
-SiteSync maps one ProcessWire installation to one GitHub repository (1:1). The admin lists every branch in that repository, a single click switches `/site/` atomically to the selected branch, a snapshot of the pre-deploy state is taken before any change, and rollback or restore is one click away. Pushes can be auto-deployed via webhook, with safety guards against silently overwriting local edits.
+SiteSync deploys the whole `/site/` of a ProcessWire installation from a single GitHub repository – the one currently configured. The admin lists every branch in that repository, a single click switches `/site/` atomically to the selected branch, a snapshot of the pre-deploy state is taken before any change, and rollback or restore is one click away. Pushes can be auto-deployed via webhook, with safety guards against silently overwriting local edits.
 
 ## Purpose
 
 SiteSync turns a single ProcessWire installation into a **git-deployed site**: every change to `/site/` – template, stylesheet, schema migration, content seed – lives on a branch in GitHub, and a Switch / Sync now / webhook delivery brings that branch into production atomically. The DB stays where it is; only the filesystem is mirrored, and only the paths SiteSync was asked to manage.
 
-The 1:1 mapping (one site, one repo) is the point, not a limitation: the active commit's tree IS the deployed state, so rollback is "switch to a previous SHA", staging is "branch + dedicated SiteSync install", and a code review on GitHub is also a deployment review.
+Single-target deploy is the point: only one repository is active at a time, so the active commit's tree IS the deployed state. Rollback is "switch to a previous SHA", staging is "branch + dedicated SiteSync install", and a code review on GitHub is also a deployment review. Pointing the same installation at a different repository is just a config change – nothing locks the site to a permanent pairing.
 
 ### What you can build with it
 
