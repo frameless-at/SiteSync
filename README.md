@@ -21,13 +21,6 @@ Combined with [RockMigrations](https://www.baumrock.com/en/processwire/modules/r
 - **Safe hotfixes.** A direct edit on the server (an emergency typo fix, a one-line debug log) is tracked: the next webhook push to the same path is held back with a clear admin banner until the operator pushes the local change. No silent overwrites.
 - **Non-developer operators.** Branch switching, rollback, and snapshot restore all happen through the PW admin UI. Git knowledge is optional for the people running the site day-to-day.
 
-### Hosting shape this targets
-
-- No CI runner needed – no GitHub Actions, no deploy scripts.
-- No `git` binary on the server. Everything goes over the GitHub REST API from PHP.
-- Works on shared hosting with no shell access.
-- Authentication is a fine-grained GitHub PAT scoped to one repository; no SSH keys, no deploy users.
-
 ## Features
 
 - **Atomic branch switching** with file-level diff - only changed blobs travel.
