@@ -28,7 +28,7 @@ If something breaks: Switch back to `live-stable`. The site is fine again.
 - Tracked-sync managed-files set, so files SiteSync never wrote (hand-installed modules, third-party helpers, operator-edited templates) stay untouched across deploys.
 
 ### What the module does NOT do
-- No DB migrations. PW fields, templates, and the page tree live in the database, not the filesystem. Recommendation: pair with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/), let SiteSync sync the migration files, RockMigrations applies them after the deploy.
+- No DB migrations. PW fields, templates, and the page tree live in the database, not the filesystem. Recommendation: pair with [RockMigrations](https://github.com/baumrock/RockMigrations), let SiteSync sync the migration files, RockMigrations applies them after the deploy.
 - No sync of `site/assets/` (uploads, cache, sessions, logs) – excluded by the default denylist.
 - No sync of `site/config.php` or secret-bearing files (`.env`, `.env.*`, `.htpasswd`). Hard-coded protection.
 - No git binary required on the server. Everything happens over GitHub's REST API.

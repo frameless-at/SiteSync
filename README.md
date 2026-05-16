@@ -12,7 +12,7 @@ The 1:1 mapping (one site, one repo) is the point, not a limitation: the active 
 
 ### What you can build with it
 
-Combined with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) (schema-as-config under `site/RockMigrations/`) and the editorial-seed convention under `site/content/` – both scaffolded on install – the same git-deploy flow covers far more than file syncing:
+Combined with [RockMigrations](https://github.com/baumrock/RockMigrations) (schema-as-config under `site/RockMigrations/`) and the editorial-seed convention under `site/content/` – both scaffolded on install – the same git-deploy flow covers far more than file syncing:
 
 - **Schema deploys.** Fields, templates, roles, and permissions are config files in the repo. A branch that adds `blog_index` + `blog_article` templates plus their fields, when switched, applies all of that to the DB on the next module refresh. The diff IS the migration; no imperative scripts.
 - **First-run bootstrap.** A fresh PW install with an empty DB, plus the right branch + RockMigrations + `site/content/` seeds, produces a complete site after one Switch.
@@ -188,7 +188,7 @@ For DB schema changes (fields, templates, roles), the typical pattern is RockMig
 Notes:
 
 - The `site/RockMigrations/` and `site/content/` directories are scaffolded automatically by SiteSync on install, and the default allowlist covers both (`RockMigrations/**`, `content/**`). On installations upgraded from an older SiteSync version, the saved path-allowlist may still need the two patterns added manually in **Settings → Path Filters**.
-- See the [RockMigrations docs](https://www.baumrock.com/en/processwire/modules/rockmigrations/docs/) for the schema-file format. Imperative migrations in `site/migrate.php` are also supported; SiteSync scaffolds that file too with a thin dispatcher that requires every PHP file under `site/content/`.
+- See the [RockMigrations repository](https://github.com/baumrock/RockMigrations) for the schema-file format. Imperative migrations in `site/migrate.php` are also supported; SiteSync scaffolds that file too with a thin dispatcher that requires every PHP file under `site/content/`.
 - For sites where AI coding agents (Claude Code, Cursor, etc.) push to feature branches, the `agent-templates/` directory in this repository ships `AGENTS.md` and `CLAUDE.md` templates documenting the branch-discipline, RockMigrations schema convention, and content-seed pattern. On install, SiteSync copies both to the ProcessWire installation root (skipping any file that already exists there), so coding agents picking up the site repository find them automatically. Commit the resulting files with the rest of the site.
 
 Custom post-deploy hooks remain available for cases that don't fit this pattern (clearing external caches, pinging deployment monitors, etc.).
@@ -233,7 +233,7 @@ If a switch leaves `/site/` in a broken state:
 
 ## Known limitations
 
-- DB content (field definitions, template definitions, page tree) lives in the database, not in the filesystem. SiteSync only syncs files. Combine with [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/) (or similar) and sync the migration files with the rest of `/site/` - see [Combining with RockMigrations](#combining-with-rockmigrations).
+- DB content (field definitions, template definitions, page tree) lives in the database, not in the filesystem. SiteSync only syncs files. Combine with [RockMigrations](https://github.com/baumrock/RockMigrations) (or similar) and sync the migration files with the rest of `/site/` - see [Combining with RockMigrations](#combining-with-rockmigrations).
 - `site/assets/` (uploads, cache, sessions, logs) is excluded by default and not synced.
 - `site/config.php` is excluded so live DB credentials stay untouched.
 - No `git` binary is used. SiteSync talks to the GitHub REST API only - no SSH keys, no working copy on the server.

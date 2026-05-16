@@ -8,7 +8,7 @@ This file is a template shipped with SiteSync. On install, SiteSync copies it to
 
 A ProcessWire 3.x site (PHP 8.x) whose `/site/` directory is **deployed from a GitHub branch by SiteSync**. SiteSync writes files into `/site/` on every Switch / Sync now action in the admin and on matching webhook deliveries. See *Setup → SiteSync* in the PW admin for the currently active branch.
 
-Schema (fields, templates, roles, permissions) and bootstrap content come into the database via [RockMigrations](https://www.baumrock.com/en/processwire/modules/rockmigrations/), which reads from `site/RockMigrations/` and `site/content/`. SiteSync is the file transport; RockMigrations applies the schema and the seeds after every deploy. SiteSync scaffolds both directories on install.
+Schema (fields, templates, roles, permissions) and bootstrap content come into the database via [RockMigrations](https://github.com/baumrock/RockMigrations), which reads from `site/RockMigrations/` and `site/content/`. SiteSync is the file transport; RockMigrations applies the schema and the seeds after every deploy. SiteSync scaffolds both directories on install.
 
 ## Branch discipline (hard rule)
 
