@@ -784,8 +784,6 @@ class SiteSync extends Process {
         $table->setEncodeEntities(false);
         $table->headerRow([
             $this->_('When'),
-            $this->_('From'),
-            $this->_('To'),
             $this->_('Commit'),
             $this->_('Source'),
             $this->_('Snapshot'),
@@ -808,11 +806,15 @@ class SiteSync extends Process {
                     wireDate('Y-m-d H:i', $tsUnix),
                     wireRelativeTimeStr($entry['timestamp']))
                 : $emptyMuted;
-            $from = !empty($entry['from_branch'])
-                ? $sanitizer->entities($entry['from_branch'])
-                : '<span class="uk-text-muted">' . $this->_('(initial)') . '</span>';
-            $to   = !empty($entry['to_branch']) ? $sanitizer->entities($entry['to_branch']) : $emptyMuted;
-            $sha  = !empty($entry['to_sha'])    ? '<code>' . substr($entry['to_sha'], 0, 7) . '</code>' : $emptyMuted;
+            $shaShort = !empty($entry['to_sha']) ? '<code>' . substr($entry['to_sha'], 0, 7) . '</code>' : '';
+            $title    = !empty($entry['to_commit_title']) ? $sanitizer->entities($entry['to_commit_title']) : '';
+            if ($shaShort !== '' && $title !== '') {
+                $sha = $shaShort . ' ' . $title;
+            } elseif ($shaShort !== '') {
+                $sha = $shaShort;
+            } else {
+                $sha = $emptyMuted;
+            }
             $src  = $sanitizer->entities($entry['source'] ?? '');
             $snap = !empty($entry['snapshot'])
                 ? '<code style="font-size:11px">' . $sanitizer->entities(basename($entry['snapshot'])) . '</code>'
@@ -873,7 +875,7 @@ class SiteSync extends Process {
                 );
             }
 
-            $table->row([$when, $from, $to, $sha, $src, $snap, $action]);
+            $table->row([$when, $sha, $src, $snap, $action]);
         }
 
         return '<h3 style="margin-top:2em">' . $this->_('Recent deploys') . '</h3>' . $table->render();
