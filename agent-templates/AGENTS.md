@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (Claude Code, Cursor, OpenAI Codex, etc.) working on a ProcessWire site whose `/site/` directory is deployed via [SiteSync](https://github.com/frameless-at/SiteSync).
 
-This file is a template shipped with SiteSync. Copy it to the **project root** of the consuming PW site (next to `/site/`), commit it, and it travels with the repository wherever the site is mirrored. Agents that look for `AGENTS.md` will pick it up automatically.
+This file is a template shipped with SiteSync. On install, SiteSync copies it to the ProcessWire installation root as `AGENTS.md` (only if no file with that name exists there yet, so a hand-written version is never overwritten). Commit the resulting file with the rest of the site repository and agents will pick it up automatically.
 
 ## What this site is
 

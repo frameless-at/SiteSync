@@ -1414,6 +1414,7 @@ class SiteSync extends Process {
         }
 
         $this->scaffoldContentSeedDir();
+        $this->scaffoldAgentDocs();
     }
 
     /**
@@ -1462,6 +1463,33 @@ class SiteSync extends Process {
                   . "}\n";
             if (@$files->filePutContents($dispatch, $body)) {
                 $this->message(sprintf($this->_('Created %s as the content-seed dispatcher.'), 'site/migrate.php'));
+            }
+        }
+    }
+
+    /**
+     * Best-effort scaffold of agent instruction files at the PW installation
+     * root. Copies `agent-templates/AGENTS.md` and `agent-templates/CLAUDE.md`
+     * (shipped with this module) to `<root>/AGENTS.md` and `<root>/CLAUDE.md`
+     * so coding agents picking up the consuming site's repository find them
+     * automatically. Both writes are skipped if the target already exists, so
+     * an operator's hand-written instructions (or an earlier scaffold the
+     * operator has since customised) are never overwritten.
+     */
+    protected function scaffoldAgentDocs(): void {
+        $rootPath = $this->wire('config')->paths->root;
+        $sources  = [
+            __DIR__ . '/agent-templates/AGENTS.md' => $rootPath . 'AGENTS.md',
+            __DIR__ . '/agent-templates/CLAUDE.md' => $rootPath . 'CLAUDE.md',
+        ];
+
+        foreach ($sources as $source => $target) {
+            if (!is_file($source) || is_file($target)) continue;
+            if (@copy($source, $target)) {
+                $this->message(sprintf(
+                    $this->_('Created %s with agent instructions for this site (template from SiteSync).'),
+                    basename($target)
+                ));
             }
         }
     }
