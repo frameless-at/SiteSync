@@ -8,7 +8,7 @@ SiteSync deploys the whole `/site/` of a ProcessWire installation from a single 
 
 SiteSync turns a single ProcessWire installation into a **git-deployed site**: every change to `/site/` – template, stylesheet, schema migration, content seed – lives on a branch in GitHub, and a Switch / Sync now / webhook delivery brings that branch into production atomically. The DB stays where it is; only the filesystem is mirrored, and only the paths SiteSync was asked to manage.
 
-Single-target deploy is the point: only one repository is active at a time, so the active commit's tree IS the deployed state. Rollback is "switch to a previous SHA", staging is "branch + dedicated SiteSync install", and a code review on GitHub is also a deployment review. Pointing the same installation at a different repository is just a config change – nothing locks the site to a permanent pairing.
+Single-target deploy is the point: only one repository is active at a time, so the active commit's tree IS the deployed state. Rollback is "switch to a previous SHA", [staging is "branch + dedicated SiteSync install"](#staging-environments), and a code review on GitHub is also a deployment review. Pointing the same installation at a different repository is just a config change – nothing locks the site to a permanent pairing.
 
 ### What you can build with it
 
@@ -56,6 +56,39 @@ Anything that maps to files in `/site/`:
 ### Updating the conventions
 
 `agent-templates/` is versioned with the module. The install-time copy is one-shot (skips existing files at the PW root), so updates aren't auto-merged into your committed `AGENTS.md` / `CLAUDE.md`. To pull in changes, diff your committed versions against the current `agent-templates/` in this repository and cherry-pick what's relevant.
+
+## Staging environments
+
+For a workflow where a deploy needs review *before* it reaches live visitors, run two ProcessWire installations against the same GitHub repository: one is the live site, the other is the staging site. SiteSync supports this without any module-side change – each install has its own `repo_url`, `active_branch`, webhook secret, and database.
+
+This is the only deployment shape that gives a true preview, because `/site/` holds a single tree at any given time and RockMigrations schema changes commit to the install's DB the moment the deploy refreshes modules. Real isolation of "what's deployed" requires real isolation of both filesystem and DB – which means a second PW install.
+
+### What you set up
+
+- **Two PW installations** with separate databases on separate URLs (e.g. `example.com` and `staging.example.com`). Either two virtual hosts on one server or two separate hosts.
+- **One GitHub repository** with at least two branches that matter to deploys:
+  - A protected live branch (e.g. `live-stable` or `main`) with GitHub branch protection enabled.
+  - A staging branch where feature work lands first (e.g. `staging`).
+- **SiteSync installed on both** installs, pointed at the same `repo_url`. Each install has its own `webhook_secret`.
+- **`active_branch` differs per install:**
+  - Live install: `active_branch = live-stable`.
+  - Staging install: `active_branch = staging`.
+- **Two webhooks in GitHub**, one per install's `/sitesync-webhook/` endpoint. Each install only acts on pushes that match its own active branch, so a push to `staging` triggers only the staging install, a push to `live-stable` triggers only the live install.
+
+### The flow
+
+1. **Feature branch off `staging`.** Push `feature/new-blog`, open a PR against `staging`.
+2. **Merge into `staging`.** The staging install's webhook fires, SiteSync auto-deploys, RockMigrations applies any schema changes, content seeds run – all against the staging DB.
+3. **Browse `staging.example.com`** to see the rendered result. Anything broken stays on staging; live is untouched.
+4. **Promote to live** by opening a second PR from `staging` into `live-stable`, reviewing the cumulative diff of everything that landed on staging since the last promotion, and merging. The live install's webhook fires; live now mirrors what staging has been showing.
+5. **Rollback independently** on either side via SiteSync's switch history – staging and live each keep their own.
+
+### Caveats
+
+- **Media diverges.** `site/assets/` is excluded from sync by design (uploads, sessions, cache, logs). Editorial work that adds images to pages on live needs the images on staging too if staging templates reference them by path. Easiest workaround: keep editorial work on live and let staging be the structural / code-only preview.
+- **Content seeds run on both.** A new `site/content/00-seed-foo.php` runs on staging when it lands there and on live when it lands there. The idempotency guards handle that correctly; both installs end up with the same seeded page – usually the intent.
+- **DB drift.** Staging and live DBs diverge once editors start touching either. Periodically resetting staging from a live DB dump keeps the preview meaningful for content-rich sites; for schema-and-code-only sites this is a non-issue.
+- **Branch protection matters more.** An accidental direct push to `live-stable` bypasses your staging review entirely. GitHub branch protection on the live branch is not optional in this setup.
 
 ## Features
 
@@ -251,7 +284,7 @@ SiteSync preserves the existing permissions of any file it overwrites (and falls
 
 ## Branch discipline (recommended)
 
-The module assumes a workflow where the actively deployed branch (typically `live-stable` or `main`) is treated as protected, and changes flow in via pull requests from feature branches (e.g. `claude/<task>`, `feature/<name>`). Branch protection rules on the GitHub side are a strong prerequisite - SiteSync trusts them.
+The module assumes a workflow where the actively deployed branch (typically `live-stable` or `main`) is treated as protected, and changes flow in via pull requests from feature branches (e.g. `claude/<task>`, `feature/<name>`). Branch protection rules on the GitHub side are a strong prerequisite - SiteSync trusts them. For setups that want a previewable deploy step between feature branch and live, see [Staging environments](#staging-environments).
 
 ## Recovery
 
