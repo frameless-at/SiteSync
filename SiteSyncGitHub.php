@@ -367,10 +367,11 @@ class SiteSyncGitHub {
      * @return array Same shape as getTree()
      * @throws SiteSyncException
      */
-    public function getTreeByCommit(string $owner, string $repo, string $commitSha): array {
+    public function getTreeByCommit(string $owner, string $repo, string $commitSha, ?string &$commitMessage = null): array {
         $commit = $this->apiRequest(
             "https://api.github.com/repos/{$owner}/{$repo}/commits/" . urlencode($commitSha)
         );
+        $commitMessage = $commit['commit']['message'] ?? '';
         $treeSha = $commit['commit']['tree']['sha'] ?? '';
         if (empty($treeSha)) {
             throw new SiteSyncException("Could not resolve tree SHA for commit {$commitSha}");

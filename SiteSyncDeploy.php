@@ -138,12 +138,14 @@ class SiteSyncDeploy extends Wire {
 
         try {
             // ── 2. Fetch remote tree (by commit SHA for rollback, else by branch HEAD)
+            $commitMessage = '';
             if ($commitSha !== '') {
-                $remoteTree = $this->github->getTreeByCommit($owner, $repo, $commitSha);
+                $remoteTree = $this->github->getTreeByCommit($owner, $repo, $commitSha, $commitMessage);
                 $resolvedSha = $commitSha;
             } else {
                 $branchData = $this->github->getBranchRaw($owner, $repo, $branch);
                 $resolvedSha = $branchData['commit']['sha'];
+                $commitMessage = $branchData['commit']['commit']['message'] ?? '';
                 $remoteTree = $this->github->getTree($owner, $repo, $branch, $branchData);
             }
 
@@ -234,7 +236,7 @@ class SiteSyncDeploy extends Wire {
 
             // ── 6. Up-to-date short-circuit (still records state) ─────────
             if (empty($toUpdate) && empty($toDelete)) {
-                $this->persistDeployState($branch, $resolvedSha, $source, '');
+                $this->persistDeployState($branch, $resolvedSha, $source, '', $commitMessage);
                 // Trim the managed set against the current remote: a no-op
                 // deploy still has the right to drop paths that have been
                 // removed from the branch and from disk in parallel, so a
@@ -364,7 +366,7 @@ class SiteSyncDeploy extends Wire {
             // forever. ensureDbConnection() reanimates the link before the
             // critical write.
             $this->ensureDbConnection();
-            $this->persistDeployState($branch, $resolvedSha, $source, $snapshotPath);
+            $this->persistDeployState($branch, $resolvedSha, $source, $snapshotPath, $commitMessage);
 
             // ── 12b. Update the managed-files set ─────────────────────────
             // From now on these paths count as "SiteSync-managed" – the
@@ -1252,11 +1254,18 @@ class SiteSyncDeploy extends Wire {
         $db->query('SELECT 1')->execute();
     }
 
-    protected function persistDeployState(string $branch, string $sha, string $source, string $snapshotPath = ''): void {
+    protected function persistDeployState(string $branch, string $sha, string $source, string $snapshotPath = '', string $commitMessage = ''): void {
         $modules = $this->wire('modules');
 
         $previousBranch = $this->module->active_branch ?: '';
         $previousSha    = $this->module->last_commit_sha ?: '';
+
+        // First line of the commit message – used in the Recent deploys table.
+        $commitTitle = '';
+        if ($commitMessage !== '') {
+            $firstLine = strtok($commitMessage, "\n");
+            $commitTitle = $firstLine === false ? '' : trim($firstLine);
+        }
 
         // Append history entry
         $history = json_decode($this->module->switch_history ?: '[]', true);
@@ -1267,6 +1276,7 @@ class SiteSyncDeploy extends Wire {
             'from_sha' => $previousSha,
             'to_branch' => $branch,
             'to_sha' => $sha,
+            'to_commit_title' => $commitTitle,
             'source' => $source,
             'snapshot' => $snapshotPath ? basename($snapshotPath) : '',
         ];
