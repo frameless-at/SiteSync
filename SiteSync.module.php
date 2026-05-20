@@ -1417,6 +1417,7 @@ class SiteSync extends Process {
         }
 
         $this->scaffoldContentSeedDir();
+        $this->scaffoldRockMigrationsDir();
         $this->scaffoldAgentDocs();
     }
 
@@ -1467,6 +1468,42 @@ class SiteSync extends Process {
             if (@$files->filePutContents($dispatch, $body)) {
                 $this->message(sprintf($this->_('Created %s as the content-seed dispatcher.'), 'site/migrate.php'));
             }
+        }
+    }
+
+    /**
+     * Best-effort scaffold of the RockMigrations schema-as-config layout.
+     * RockMigrations itself reads from these paths but does not create them
+     * (verified against the upstream module source), so the operator would
+     * otherwise need to mkdir them by hand before saving the first field
+     * or template config file. The empty .gitkeep files commit the
+     * structure to the deployment repo so a coding agent picking up the
+     * site repository sees where each kind of config file is expected.
+     *
+     * Idempotent: skips any directory that already exists; skips
+     * .gitkeep creation if the file exists or the parent already contains
+     * other files.
+     */
+    protected function scaffoldRockMigrationsDir(): void {
+        $sitePath = $this->wire('config')->paths->site;
+        $files    = $this->wire('files');
+        $rmRoot   = $sitePath . 'RockMigrations/';
+        $subdirs  = ['fields', 'templates', 'roles', 'permissions'];
+
+        $created = false;
+        foreach ($subdirs as $sub) {
+            $dir = $rmRoot . $sub . '/';
+            if (is_dir($dir)) continue;
+            if (@$files->mkdir($dir, true)) {
+                @$files->filePutContents($dir . '.gitkeep', '');
+                $created = true;
+            }
+        }
+        if ($created) {
+            $this->message(sprintf(
+                $this->_('Created %s with empty fields/, templates/, roles/, permissions/ subdirectories for RockMigrations config files.'),
+                'site/RockMigrations/'
+            ));
         }
     }
 
