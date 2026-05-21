@@ -104,6 +104,11 @@ class SiteSyncConfig extends ModuleConfig {
                 . '})();'
                 . '</script>';
             $f->skipLabel = Inputfield::skipLabelBlank;
+            // The field carries only a <script> tag and exists purely for
+            // script DOM presence. Hiding the wrapper keeps the form layout
+            // clean (no empty grid slot under the checkbox) – scripts run
+            // regardless of CSS visibility.
+            $f->wrapAttr('style', 'display:none');
             $fs->add($f);
         }
 
