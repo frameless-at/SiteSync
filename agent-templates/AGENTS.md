@@ -15,7 +15,17 @@ Schema (fields, templates, roles, permissions) and bootstrap content come into t
 **The actively deployed branch is a protection zone. Never push to it directly.**
 
 - All work goes on **feature branches**: `claude/<task>`, `feature/<name>`, or a name the user specifies.
-- After the first push to a new branch, open a **draft pull request** so the diff is reviewable on GitHub.
+- **The history is one chain.** A new branch starts from the branch that is currently
+  active, unless the operator names a different base. Branches continue one another;
+  they are not parallel lines of work that later converge.
+- **Nothing has to be merged anywhere to go live.** The active branch's tree *is* the
+  deployed site, so there is no target branch to reach and no merge step. Never report
+  "not merged into `main`" as an open item or a risk - on a single-operator repo `main`
+  may hold nothing but the initial commit. Git here is the tool SiteSync uses as a
+  backup and rollback store.
+- **Open a pull request only when the operator asks for one.** On a repo other people
+  review, a PR is a useful place to read the diff; on a private single-operator repo it
+  has no reader. Either way it is never a step the deploy needs. Ask before assuming.
 - A pushed feature branch surfaces in SiteSync's Branches list as *"updates available"* / *"not deployed"*. The operator decides when (and whether) to Switch.
 - Webhook auto-deploy fires **only** when the push goes to the active branch and `auto_deploy_on_push` is enabled. Until the operator switches to your branch, your work has no production effect.
 
@@ -140,7 +150,7 @@ Conventions:
 2. **Plan.** For non-trivial work, draft and get approval.
 3. **Edit.** Touch only what the task needs.
 4. **Commit.** English, focused on the WHY.
-5. **Push** to your feature branch. Open a draft PR on the first push.
+5. **Push** to your feature branch. No PR and no merge unless the operator asked for one.
 6. **Report.** Short – commit SHA, paths touched, 1–3 sentences on what conceptually changed.
 
 ## Reference
